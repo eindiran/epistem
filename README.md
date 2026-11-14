@@ -42,7 +42,8 @@ epistem new sleep-current-rev-b --topic "sleep current of the rev B board" --ste
 
 The file has the required fields for each stem, left empty. Fill them in, set
 `confidence` and `recheck`, and write the body: the claim in the first paragraph, then
-the reason for the confidence. A record with no stems is a hypothesis.
+the reason for the confidence. A record with no stems is a hypothesis, and so is a
+record inferred only from hypotheses.
 
 Attach evidence that cannot be kept as text:
 
@@ -73,7 +74,7 @@ the code they describe.
 | `epistem init` | Creates the store directory, initializes git-annex, sets `annex.dotfiles`, writes the `AGENTS.md` block |
 | `epistem new <id> --topic <text> [--confidence low\|medium\|high] [--recheck <text>] [--stem <provenance>]...` | Creates `epistem/<id>.md`. Never overwrites a record |
 | `epistem check [--base <rev>]` | Lints the store. The checks are listed in the design document |
-| `epistem index` | Rewrites the text between `<!-- epistem:begin -->` and `<!-- epistem:end -->` in `AGENTS.md`. Appends the block when the file has none |
+| `epistem index` | Rewrites the text between `<!-- epistem:begin -->` and `<!-- epistem:end -->` in `AGENTS.md`. Appends the block when the file has none. Marker lines inside a fenced code block are ignored |
 | `epistem list` | One line per record: id, state, confidence, topic |
 | `epistem show <id>` | The record's state, the reasons for it, the recheck procedure when it is needed, then the file |
 | `epistem artifact add <file> [--record <id>]` | Annexes a file as `epistem/.artifacts/<id>/<file>` and prints its path and key. A file already at that path is annexed in place and needs no `--record` |
@@ -102,16 +103,31 @@ epistem/batch-limit.md: warning: stem 2 (command): expired on 2026-12-01 [stem-e
 
 The name in brackets identifies the check.
 
+### Rules that are easy to trip over
+
+- Records are the Markdown files directly in `epistem/`. One in a subdirectory is an
+  error (`record-location`), since nothing would read it.
+- A `source` stem cannot cite a file in `epistem/`. Cite a record with a `record` stem
+  and an artifact with `artifact` and `key`.
+- `expires` cannot be before the stem's `observed`, and `observed` cannot be more than
+  one day after today.
+- A URL with a password is reported as a secret unless the password part is a
+  placeholder: `PASSWORD`, `<password>`, `$NAME`, `${NAME}`, `xxxx`, or `****`.
+
 ### Computed state
 
 `list` and `show` compute a state from the stems each time. Nothing is stored.
 
 | State | Meaning |
 | --- | --- |
-| `hypothesis` | The record has no stems |
-| `supported` | The record has stems and none is stale |
 | `needs-recheck` | A `source` stem no longer matches its file, a stem is past `expires`, or a record it was inferred from is missing, invalid, or needs a recheck |
+| `hypothesis` | The record is not grounded: it has no stems, or a `record` stem names a hypothesis or leads back to the record itself |
+| `supported` | The record is grounded and none of its stems is stale |
 | `invalid` | The file is not a well-formed record. `check` says why |
+
+A record is grounded when it has at least one stem and every record its `record` stems
+name is grounded. Records that cite only each other are never grounded, so citing a
+guess from a second record does not make either one supported.
 
 ## Artifacts and git-annex
 
@@ -126,6 +142,16 @@ The name in brackets identifies the check.
 - `git annex init` records a description of the clone, `user@host:path` by default, on
   the `git-annex` branch, which is pushed along with the store's settings. To avoid
   publishing a host name, run `git annex init <description>` before `epistem init`.
+- git-annex also initializes a clone by itself the first time a command needs the annex
+  there, with that same default description. In a clone where `git annex init` has not
+  been run, two commands trigger it: `epistem check` when the store has an annexed
+  artifact, and `epistem artifact get`. `list`, `show`, `new`, and `index` never run
+  git-annex, and `artifact add` refuses while the clone is not initialized. Besides the
+  description on the clone's `git-annex` branch, initialization writes `annex.uuid`,
+  `annex.version`, and `filter.annex.*` to the clone's git configuration, creates
+  `.git/annex/`, adds `* filter=annex` to `.git/info/attributes`, and installs git
+  hooks. To choose the description, run `git annex init <description>` in the clone
+  before either command.
 
 ## Running the check on commit
 

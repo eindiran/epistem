@@ -12,6 +12,7 @@ use jiff::civil::Date;
 
 use crate::annex::{self, Availability};
 use crate::budget::{MAX_INDEX_LINE_CHARS, MAX_RECORD_BYTES, MAX_RECORDS};
+use crate::date;
 use crate::error::Error;
 use crate::git;
 use crate::index;
@@ -80,6 +81,7 @@ impl fmt::Display for Finding {
 
 // Check names.
 pub(crate) const RECORD_FORMAT: &str = "record-format";
+pub(crate) const RECORD_LOCATION: &str = "record-location";
 pub(crate) const STEM_FIELD: &str = "stem-field";
 pub(crate) const SOURCE_DRIFT: &str = "source-drift";
 pub(crate) const PREMISE_MISSING: &str = "premise-missing";
@@ -103,6 +105,8 @@ const DEFAULT_BASE: &str = "HEAD";
 pub(crate) fn run(store: &Store, today: Date, base: Option<&str>) -> Result<Vec<Finding>, Error> {
     let files = store.load()?;
     let mut findings = format(&files);
+    findings.extend(misplaced(store)?);
+    findings.extend(observations(&files, today));
     findings.extend(sources(store.root(), &files));
     findings.extend(premises(&files));
     findings.extend(expiry(&files, today));
@@ -191,6 +195,47 @@ fn expiry(files: &[RecordFile], today: Date) -> Vec<Finding> {
                 file.rel_path(),
                 format!("{label}: expired on {expires}"),
             ))
+        })
+        .collect()
+}
+
+/// Markdown files in a subdirectory of the store. They look like records and are not
+/// loaded, linted, or indexed.
+fn misplaced(store: &Store) -> Result<Vec<Finding>, Error> {
+    Ok(store
+        .misplaced()?
+        .into_iter()
+        .map(|path| {
+            Finding::error(
+                RECORD_LOCATION,
+                path,
+                format!(
+                    "records must be directly in `{STORE_DIR}/`: move the file there or delete it"
+                ),
+            )
+        })
+        .collect())
+}
+
+/// Days an `observed` date may be ahead of today. The writer's time zone can be a day
+/// ahead of the one the check runs in.
+const OBSERVED_SLACK_DAYS: i32 = 1;
+
+/// Stems whose `observed` date has not happened yet.
+fn observations(files: &[RecordFile], today: Date) -> Vec<Finding> {
+    let latest = date::days_after(today, OBSERVED_SLACK_DAYS).unwrap_or(today);
+    stems(files)
+        .filter_map(|(file, label, stem)| {
+            let observed = stem.text("observed")?;
+            (date::parse(observed)? > latest).then(|| {
+                Finding::error(
+                    STEM_FIELD,
+                    file.rel_path(),
+                    format!(
+                        "{label}: `observed` is {observed}, more than a day after today ({today})"
+                    ),
+                )
+            })
         })
         .collect()
 }
@@ -541,6 +586,25 @@ mod tests {
         assert_eq!(
             summary(&findings),
             ["epistem/past.md: warning: stem 1 (record): expired on 2026-11-13 [stem-expired]"]
+        );
+    }
+
+    #[test]
+    fn an_observation_dated_after_today_is_an_error() {
+        let stem = |observed: &str| {
+            format!("[[stem]]\nprovenance = \"record\"\nid = \"x\"\nobserved = \"{observed}\"\n")
+        };
+        // One day of slack: the writer's time zone can be a day ahead of the checker's.
+        let files = [
+            record("a-today", "t", &stem("2026-11-14"), "A claim."),
+            record("b-tomorrow", "t", &stem("2026-11-15"), "A claim."),
+            record("c-later", "t", &stem("2026-11-16"), "A claim."),
+        ];
+        assert_eq!(
+            summary(&observations(&files, TODAY)),
+            [
+                "epistem/c-later.md: error: stem 1 (record): `observed` is 2026-11-16, more than a day after today (2026-11-14) [stem-field]"
+            ]
         );
     }
 

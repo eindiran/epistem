@@ -1,9 +1,15 @@
 //! The state of a record, computed from its stems each time it is read.
 //!
-//! No status is stored in a record. A record with no stems is a hypothesis. A record
-//! needs a recheck when a `source` stem no longer matches its file, a stem is past its
-//! `expires` date, or a record it was inferred from is missing or needs a recheck itself.
-//! A premise whose text changed while it stayed supported is not detected.
+//! No status is stored in a record. A record needs a recheck when a `source` stem no
+//! longer matches its file, a stem is past its `expires` date, or a record it was inferred
+//! from is missing, invalid, or needs a recheck itself. A premise whose text changed while
+//! it stayed supported is not detected.
+//!
+//! A record is supported only when it is grounded: it has at least one stem, and every
+//! record that a `record` stem names is grounded too. A record that is not grounded is a
+//! hypothesis. That covers a record with no stems, a record inferred from a hypothesis,
+//! and records that cite only each other or themselves, so a guess does not become
+//! supported by having a second record cite it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,9 +31,10 @@ use crate::store::RecordFile;
 pub(crate) enum State {
     /// The file is not a well-formed record. `epistem check` says why.
     Invalid,
-    /// The record has no stems: a guess that has not been checked.
+    /// The record is not grounded: it has no stems, or a `record` stem leads to a
+    /// hypothesis or back to the record. A guess that has not been checked.
     Hypothesis,
-    /// The record has stems and none of them is stale.
+    /// The record is grounded and none of its stems is stale.
     Supported,
     /// Some evidence is stale. Recheck the claim before relying on it.
     NeedsRecheck,
@@ -123,33 +130,39 @@ pub(crate) fn assess(root: &Path, files: &[RecordFile], today: Date) -> Vec<Asse
         .enumerate()
         .map(|(index, file)| (file.file_id.as_str(), index))
         .collect();
-    let premises: Vec<Vec<(String, &str)>> = files
+    // For each record, its `record` stems: the stem's label, the id it names, and where
+    // that record is in `files` when it exists.
+    let premises: Vec<Vec<(String, &str, Option<usize>)>> = files
         .iter()
         .map(|file| {
             file.stems()
                 .iter()
                 .enumerate()
-                .filter_map(|(index, stem)| Some((stem.label(index), premise(stem)?)))
+                .filter_map(|(index, stem)| {
+                    let id = premise(stem)?;
+                    Some((stem.label(index), id, position.get(id).copied()))
+                })
                 .collect()
         })
         .collect();
-    let unusable = |assessments: &[Assessment], id: &str| match position.get(id) {
-        None => true,
-        Some(index) => matches!(
-            assessments[*index].state,
-            State::NeedsRecheck | State::Invalid
-        ),
-    };
 
     // A stale premise makes its conclusions stale, and theirs in turn. Each pass can only
     // move records from supported to needs-recheck, so the loop ends.
     loop {
+        let unusable = |premise: Option<usize>| {
+            premise.is_none_or(|premise| {
+                matches!(
+                    assessments[premise].state,
+                    State::NeedsRecheck | State::Invalid
+                )
+            })
+        };
         let stale: Vec<usize> = (0..files.len())
             .filter(|index| {
                 assessments[*index].state == State::Supported
                     && premises[*index]
                         .iter()
-                        .any(|(_, id)| unusable(&assessments, id))
+                        .any(|(_, _, premise)| unusable(*premise))
             })
             .collect();
         if stale.is_empty() {
@@ -160,23 +173,101 @@ pub(crate) fn assess(root: &Path, files: &[RecordFile], today: Date) -> Vec<Asse
         }
     }
 
+    let grounded = grounded(&assessments, &premises);
     for (index, record_premises) in premises.iter().enumerate() {
-        if assessments[index].state != State::NeedsRecheck {
-            continue;
-        }
-        for (label, id) in record_premises {
-            let reason = match position.get(id) {
-                None => format!("{label}: record `{id}` does not exist"),
-                Some(premise) => match assessments[*premise].state {
-                    State::NeedsRecheck => format!("{label}: record `{id}` needs a recheck"),
-                    State::Invalid => format!("{label}: record `{id}` is invalid"),
-                    State::Hypothesis | State::Supported => continue,
-                },
-            };
-            assessments[index].reasons.push(reason);
+        match assessments[index].state {
+            State::NeedsRecheck => {
+                for (label, id, premise) in record_premises {
+                    let reason = match premise.map(|premise| assessments[premise].state) {
+                        None => format!("{label}: record `{id}` does not exist"),
+                        Some(State::NeedsRecheck) => {
+                            format!("{label}: record `{id}` needs a recheck")
+                        }
+                        Some(State::Invalid) => format!("{label}: record `{id}` is invalid"),
+                        Some(State::Hypothesis | State::Supported) => continue,
+                    };
+                    assessments[index].reasons.push(reason);
+                }
+            }
+            // The record has stems and none is stale, yet it does not rest on evidence.
+            // Every premise exists here, or the record would need a recheck.
+            State::Supported if !grounded[index] => {
+                assessments[index].state = State::Hypothesis;
+                for (label, id, premise) in record_premises {
+                    let Some(premise) = *premise else { continue };
+                    if grounded[premise] {
+                        continue;
+                    }
+                    let reason = if premise == index {
+                        format!("{label}: the record cites itself")
+                    } else if leads_to(premise, index, &premises) {
+                        format!(
+                            "{label}: record `{id}` cites this record in turn, so neither rests on evidence"
+                        )
+                    } else {
+                        format!("{label}: record `{id}` is a hypothesis")
+                    };
+                    assessments[index].reasons.push(reason);
+                }
+            }
+            State::Invalid | State::Hypothesis | State::Supported => {}
         }
     }
     assessments
+}
+
+/// Which records are grounded: a well-formed record with at least one stem whose `record`
+/// stems all name grounded records.
+///
+/// This is the least fixed point of that rule. It starts with no record grounded and adds
+/// records until none can be added, so records that cite only each other, or themselves,
+/// are never grounded.
+fn grounded(
+    assessments: &[Assessment],
+    premises: &[Vec<(String, &str, Option<usize>)>],
+) -> Vec<bool> {
+    let mut grounded = vec![false; assessments.len()];
+    loop {
+        let added: Vec<usize> = (0..assessments.len())
+            .filter(|index| {
+                // After `assess_alone`, a well-formed record with no stems is the only
+                // kind in the hypothesis state.
+                !grounded[*index]
+                    && !matches!(
+                        assessments[*index].state,
+                        State::Invalid | State::Hypothesis
+                    )
+                    && premises[*index]
+                        .iter()
+                        .all(|(_, _, premise)| premise.is_some_and(|premise| grounded[premise]))
+            })
+            .collect();
+        if added.is_empty() {
+            return grounded;
+        }
+        for index in added {
+            grounded[index] = true;
+        }
+    }
+}
+
+/// Whether following `record` stems from the record at `from` reaches the one at `target`.
+fn leads_to(from: usize, target: usize, premises: &[Vec<(String, &str, Option<usize>)>]) -> bool {
+    let mut seen = vec![false; premises.len()];
+    let mut pending = vec![from];
+    while let Some(index) = pending.pop() {
+        if index == target {
+            return true;
+        }
+        if !std::mem::replace(&mut seen[index], true) {
+            pending.extend(
+                premises[index]
+                    .iter()
+                    .filter_map(|(_, _, premise)| *premise),
+            );
+        }
+    }
+    false
 }
 
 /// A record's state from its own stems, before premises are followed.
@@ -373,8 +464,6 @@ mod tests {
             record("base", &source_stem("gone.rs", "x")),
             record("middle", &premise_stem("base")),
             record("top", &premise_stem("middle")),
-            record("unrelated", &premise_stem("guess")),
-            record("guess", ""),
             record("orphan", &premise_stem("deleted")),
         ];
         let assessed = assess(dir.path(), &files, TODAY);
@@ -385,8 +474,6 @@ mod tests {
                 State::NeedsRecheck,
                 State::NeedsRecheck,
                 State::NeedsRecheck,
-                State::Supported,
-                State::Hypothesis,
                 State::NeedsRecheck,
             ]
         );
@@ -395,8 +482,64 @@ mod tests {
             ["stem 1 (record): record `middle` needs a recheck"]
         );
         assert_eq!(
-            assessed[5].reasons,
+            assessed[3].reasons,
             ["stem 1 (record): record `deleted` does not exist"]
+        );
+    }
+
+    #[test]
+    fn a_record_is_supported_only_when_every_premise_rests_on_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.rs"), "x").unwrap();
+        let evidence_and_guess = format!("{}{}", source_stem("a.rs", "x"), premise_stem("guess"));
+        let files = [
+            record("guess", ""),
+            record("conclusion", &premise_stem("guess")),
+            record("further", &premise_stem("conclusion")),
+            record("mixed", &evidence_and_guess),
+            record("evidence", &source_stem("a.rs", "x")),
+            record("sound", &premise_stem("evidence")),
+            record("chained", &premise_stem("sound")),
+        ];
+        let assessed = assess(dir.path(), &files, TODAY);
+        let states: Vec<State> = assessed.iter().map(|assessment| assessment.state).collect();
+        assert_eq!(
+            states,
+            [
+                State::Hypothesis,
+                State::Hypothesis,
+                State::Hypothesis,
+                State::Hypothesis,
+                State::Supported,
+                State::Supported,
+                State::Supported,
+            ]
+        );
+        assert_eq!(
+            assessed[1].reasons,
+            ["stem 1 (record): record `guess` is a hypothesis"]
+        );
+        assert_eq!(
+            assessed[2].reasons,
+            ["stem 1 (record): record `conclusion` is a hypothesis"]
+        );
+        assert_eq!(
+            assessed[3].reasons,
+            ["stem 2 (record): record `guess` is a hypothesis"]
+        );
+        assert_eq!(assessed[6].reasons, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_stale_record_that_cites_a_hypothesis_needs_a_recheck() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale_and_guess = format!("{}{}", source_stem("gone.rs", "x"), premise_stem("guess"));
+        let files = [record("guess", ""), record("stale", &stale_and_guess)];
+        let assessed = assess(dir.path(), &files, TODAY);
+        assert_eq!(assessed[1].state, State::NeedsRecheck);
+        assert_eq!(
+            assessed[1].reasons,
+            ["stem 1 (source): `gone.rs` does not exist"]
         );
     }
 
@@ -416,15 +559,36 @@ mod tests {
     }
 
     #[test]
-    fn records_that_cite_each_other_do_not_loop() {
+    fn records_that_only_cite_each_other_or_themselves_are_hypotheses() {
         let dir = tempfile::tempdir().unwrap();
         let files = [
             record("a", &premise_stem("b")),
             record("b", &premise_stem("a")),
+            record("alone", &premise_stem("alone")),
+            record("p", &premise_stem("q")),
+            record("q", &premise_stem("r")),
+            record("r", &premise_stem("p")),
+            record("outside", &premise_stem("a")),
         ];
+        let assessed = assess(dir.path(), &files, TODAY);
+        for assessment in &assessed {
+            assert_eq!(assessment.state, State::Hypothesis);
+        }
+        let in_turn = |id: &str| {
+            format!(
+                "stem 1 (record): record `{id}` cites this record in turn, so neither rests on evidence"
+            )
+        };
+        assert_eq!(assessed[0].reasons, [in_turn("b")]);
+        assert_eq!(assessed[1].reasons, [in_turn("a")]);
         assert_eq!(
-            states(dir.path(), &files),
-            [State::Supported, State::Supported]
+            assessed[2].reasons,
+            ["stem 1 (record): the record cites itself"]
+        );
+        assert_eq!(assessed[3].reasons, [in_turn("q")]);
+        assert_eq!(
+            assessed[6].reasons,
+            ["stem 1 (record): record `a` is a hypothesis"]
         );
     }
 }

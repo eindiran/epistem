@@ -53,32 +53,68 @@ impl Store {
     }
 
     /// Every record file in the store, sorted by file name. A store directory that does
-    /// not exist has no records.
+    /// not exist has no records. Only files directly in the store directory are records;
+    /// [`Store::misplaced`] finds Markdown files further down.
     pub(crate) fn load(&self) -> Result<Vec<RecordFile>, Error> {
-        let dir = self.dir();
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(source) => return Err(Error::Read { path: dir, source }),
-        };
-        let mut paths = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|source| Error::Read {
-                path: dir.clone(),
-                source,
-            })?;
-            let path = entry.path();
-            let is_record = path
-                .extension()
-                .is_some_and(|extension| extension == RECORD_EXTENSION)
-                && path.is_file();
-            if is_record {
-                paths.push(path);
-            }
-        }
+        let mut paths: Vec<PathBuf> = entries(&self.dir())?
+            .into_iter()
+            .map(|entry| entry.path())
+            .filter(|path| has_record_extension(path) && path.is_file())
+            .collect();
         paths.sort();
         paths.iter().map(|path| RecordFile::read(path)).collect()
     }
+
+    /// Markdown files in a subdirectory of the store, as sorted paths relative to the
+    /// repository root. They are not records, and nothing else reads them. The artifact
+    /// directory is left out, and symbolic links are not followed.
+    pub(crate) fn misplaced(&self) -> Result<Vec<String>, Error> {
+        let mut found = Vec::new();
+        let mut pending: Vec<PathBuf> = subdirectories(&self.dir())?
+            .into_iter()
+            .filter(|dir| dir.file_name().is_none_or(|name| name != ARTIFACTS_DIR))
+            .collect();
+        while let Some(dir) = pending.pop() {
+            for entry in entries(&dir)? {
+                let path = entry.path();
+                let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+                if is_file && has_record_extension(&path) {
+                    let relative = path.strip_prefix(&self.root).unwrap_or(&path);
+                    found.push(relative.to_string_lossy().into_owned());
+                }
+            }
+            pending.extend(subdirectories(&dir)?);
+        }
+        found.sort();
+        Ok(found)
+    }
+}
+
+fn has_record_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == RECORD_EXTENSION)
+}
+
+/// The entries of `dir`, or none when it does not exist.
+fn entries(dir: &Path) -> Result<Vec<fs::DirEntry>, Error> {
+    let read_error = |source| Error::Read {
+        path: dir.to_path_buf(),
+        source,
+    };
+    match fs::read_dir(dir) {
+        Ok(entries) => entries.collect::<Result<_, _>>().map_err(read_error),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(source) => Err(read_error(source)),
+    }
+}
+
+/// The directories directly in `dir`. A symbolic link to a directory is not one.
+fn subdirectories(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    Ok(entries(dir)?
+        .into_iter()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect())
 }
 
 /// The path of a record relative to the repository root, as messages and the index show
@@ -180,6 +216,31 @@ mod tests {
         let mut expected = ids.map(str::to_owned);
         expected.sort();
         assert_eq!(loaded, expected);
+    }
+
+    #[test]
+    fn markdown_files_in_subdirectories_are_found_as_misplaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store {
+            root: temp.path().to_path_buf(),
+        };
+        assert_eq!(store.misplaced().unwrap(), Vec::<String>::new());
+
+        let write = |path: &str| {
+            let full = temp.path().join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, "").unwrap();
+        };
+        write("epistem/in-place.md");
+        write("epistem/sub/hidden.md");
+        write("epistem/sub/deeper/buried.md");
+        write("epistem/sub/notes.txt");
+        write("epistem/.artifacts/in-place/readme.md");
+        write("docs/elsewhere.md");
+        assert_eq!(
+            store.misplaced().unwrap(),
+            ["epistem/sub/deeper/buried.md", "epistem/sub/hidden.md"]
+        );
     }
 
     #[test]

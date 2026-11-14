@@ -158,6 +158,11 @@ are `Proposed`.
 - A hypothesis is a record with no stems. The tool can then compute that a record is a
   hypothesis, and a guess cannot be given another label without evidence being added.
   The alternative is a stem whose provenance is `hypothesis`. `Proposed`.
+- A record is supported only when it is grounded: it has at least one stem, and every
+  record that its `record` stems name is grounded. A record that is not grounded is a
+  hypothesis. So a record inferred from a hypothesis is a hypothesis, and so are records
+  that cite only each other or themselves. Otherwise a second record citing a guess
+  would make the guess count as support. `Proposed`.
 - Any stem may also carry `artifact` and `key`, which are given together. See
   [Artifacts](#artifacts).
 - A `quote` is verbatim. A `source` stem uses `sha256` in place of `quote` for a file
@@ -178,10 +183,10 @@ Field values. `Proposed`.
 
 | Field | Value |
 | --- | --- |
-| `observed`, `expires` | A date as `YYYY-MM-DD`, in a string or as a bare TOML date. A stem is valid through its `expires` date |
+| `observed`, `expires` | A date as `YYYY-MM-DD`, in a string or as a bare TOML date. A stem is valid through its `expires` date. `expires` may not be before the stem's `observed`. `epistem check` rejects an `observed` more than one day after today |
 | `samples` | An integer of at least 1 |
 | `sha256` | 64 hexadecimal characters, in either case |
-| `path` | Relative to the repository root, with no `..` component |
+| `path` | Relative to the repository root, with no `..` component, and not inside the store directory |
 | `artifact` | Relative to the store directory, under `.artifacts/` |
 | Every other field | A string that is not empty |
 
@@ -190,6 +195,11 @@ Field values. `Proposed`.
   `expires` is reported.
 - `epistem new` writes an `expires` date 30 days after `observed` for the provenances
   that require one. 30 days is the period the eval used for command output.
+- A `source` stem may not cite a file in the store. A stem that quotes its own record
+  always finds the quote, so it would never go stale. A record is cited with a `record`
+  stem and an artifact with `artifact` and `key`.
+- The one day allowed on `observed` covers a writer whose time zone is a day ahead of
+  the machine that runs the check.
 
 ## Confidence
 
@@ -218,8 +228,8 @@ A measurement states its uncertainty in the stem (`uncertainty`, `samples`,
 ```mermaid
 flowchart TD
     start(["Finding passes the write gate"])
-    hyp["Hypothesis: record with no stems"]
-    sup["Supported: record with current stems"]
+    hyp["Hypothesis: no stems, or not grounded"]
+    sup["Supported: grounded, with current stems"]
     stale["Needs recheck"]
     gone(["Deleted"])
 
@@ -245,13 +255,18 @@ flowchart TD
 
 | State | Computed when |
 | --- | --- |
-| `hypothesis` | The record has no stems |
-| `supported` | The record has stems and none is stale |
 | `needs-recheck` | A `source` stem's quote is gone or its hash differs, a stem is past `expires`, or a `record` stem's premise is missing, invalid, or `needs-recheck` |
+| `hypothesis` | The record does not need a recheck and is not grounded: it has no stems, or a `record` stem names a hypothesis or leads back to the record itself |
+| `supported` | The record is grounded and no stem is stale |
 | `invalid` | The file is not a well-formed record |
 
-A premise whose text changed while it stayed `supported` is not detected. A `record`
-stem holds only the premise's id, so there is nothing to compare the premise against.
+- Grounded is defined under [Stems and provenance](#stems-and-provenance). It is
+  computed as a least fixed point: no record starts grounded, and records are added
+  until none qualifies. Records that cite only each other never qualify.
+- `epistem show` gives the reason, such as "record `guess` is a hypothesis" or "the
+  record cites itself".
+- A premise whose text changed while it stayed `supported` is not detected. A `record`
+  stem holds only the premise's id, so there is nothing to compare the premise against.
 
 ## Artifacts
 
@@ -305,8 +320,9 @@ How to hold a piece of evidence. `Proposed`.
 
 The block is generated between marker comments, and `epistem index` rewrites it. The
 index lines are sorted by record id. A file without the markers gets the block appended,
-and text outside the markers is kept. The wording is in `src/agents_block.md`.
-`Proposed`.
+and text outside the markers is kept. Marker lines inside a fenced code block are not
+markers, so a file can show them as an example. The wording is in
+`src/agents_block.md`. `Proposed`.
 
 ```markdown
 <!-- epistem:begin -->
@@ -371,6 +387,7 @@ Checks made by `epistem check`. The name is printed with each finding.
 | A record's stems changed and its `confidence` did not | `confidence-unchanged` | Warning | Proposed |
 | A record contains something that looks like a secret | `secret` | Error | Proposed |
 | A record file is malformed: no front matter, invalid TOML, a missing or invalid record field, or an empty body | `record-format` | Error | Proposed |
+| A Markdown file is in a subdirectory of the store other than `.artifacts/`. Records are read only from the store directory itself | `record-location` | Error | Proposed |
 
 - git-annex is required only when the store has artifacts. Without it, a store with a
   tracked file under `.artifacts/` or a stem that cites one fails `annex-version`. An
@@ -379,6 +396,12 @@ Checks made by `epistem check`. The name is printed with each finding.
   and the token formats of AWS, GitHub, Slack, Google, JSON Web Tokens, and keys with
   an `sk-` prefix. It has no rule for a generic `password = ...` assignment, which a
   `source` quote of configuration code would match, and no way to suppress a finding.
+- A URL is not reported when its password part is a placeholder: uppercase letters and
+  underscores (`PASSWORD`, `DB_PASSWORD`), text in angle brackets (`<password>`), a
+  shell variable (`$NAME` or `${...}`), or only `x` or only `*`. Only the password part
+  is looked at, so `USER:hunter2` is still reported.
+- `stem-field` also covers stem dates that cannot be right: an `expires` before
+  `observed`, and an `observed` more than one day after today.
 - `index-block` is not evaluated while a record has no usable `topic`. That record
   already fails `record-format`.
 
@@ -418,7 +441,19 @@ worse than small curated ones.
   `user@host:path` by default. `epistem init` runs it without a description. A user who
   does not want a host name published runs `git annex init <description>` first.
   `Decided`: left as it is for now.
-- Cycles among `record` stems are not reported.
+- git-annex also initializes a clone by itself, the first time a command needs the
+  annex there. In a clone where `git annex init` has not been run, `epistem check`
+  does this when the store has an annexed artifact, and `epistem artifact get` always
+  does. The other commands do not: `list`, `show`, `new`, and `index` never run
+  git-annex, `check` runs only `git annex version` in a store without artifacts, and
+  `artifact add` refuses while the clone is not initialized. Initialization writes
+  `annex.uuid`, `annex.version`, and `filter.annex.*` to the clone's git configuration,
+  creates `.git/annex/`, adds `* filter=annex` to `.git/info/attributes`, installs git
+  hooks, and adds the clone to its `git-annex` branch with the default
+  `user@host:path` description. Observed with git-annex 10.20261113. Left as it is,
+  like the item above.
+- `epistem check` reports nothing for records that cite only each other. They are
+  hypotheses, and a hypothesis passes the check.
 
 ## Open questions
 

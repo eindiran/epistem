@@ -4,12 +4,15 @@
 //! private key blocks and passwords inside URLs. It has no pattern for a generic
 //! `password = ...` assignment: a `source` stem quotes code verbatim, a quote of
 //! configuration code would match, and a finding is an error with no way to suppress it.
+//!
+//! For the same reason a URL whose password part is a placeholder is not reported.
+//! Documentation and configuration templates are full of them.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-const PATTERNS: [(&str, &str); 9] = [
+const PATTERNS: [(&str, &str); 8] = [
     ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     ("AWS access key id", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     ("GitHub token", r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"),
@@ -24,11 +27,31 @@ const PATTERNS: [(&str, &str); 9] = [
         "JSON Web Token",
         r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
     ),
-    (
-        "password in a URL",
-        r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]+:[^\s/:@]+@",
-    ),
 ];
+
+const URL_PASSWORD: &str = "password in a URL";
+
+/// `scheme://user:password@`, capturing the password part.
+static URL_WITH_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]+:([^\s/:@]+)@")
+        .expect("URL pattern is a valid regex")
+});
+
+/// A password part that stands for a value and is not one: uppercase letters and
+/// underscores (`PASSWORD`, `DB_PASSWORD`), text in angle brackets (`<password>`), a
+/// shell variable (`$NAME`, `${...}`), or only `x` or only `*` (`xxxx`, `****`).
+static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:_*[A-Z][A-Z_]*|<[^<>]+>|\$\{[^{}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|[xX]+|\*+)$")
+        .expect("placeholder pattern is a valid regex")
+});
+
+/// Whether `line` has a URL with a password that is not a placeholder. Only the password
+/// part decides: a placeholder user name next to a real password is still a secret.
+fn has_url_password(line: &str) -> bool {
+    URL_WITH_PASSWORD
+        .captures_iter(line)
+        .any(|captures| !PLACEHOLDER.is_match(&captures[1]))
+}
 
 static COMPILED: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     PATTERNS
@@ -63,6 +86,12 @@ pub(crate) fn scan(text: &str) -> Vec<Hit> {
                     kind,
                 });
             }
+        }
+        if has_url_password(line) {
+            hits.push(Hit {
+                line: index + 1,
+                kind: URL_PASSWORD,
+            });
         }
     }
     hits
@@ -114,6 +143,63 @@ mod tests {
         for (kind, secret) in cases {
             assert_eq!(kinds(&format!("quote = \"{secret}\"")), [kind], "{kind}");
         }
+    }
+
+    #[test]
+    fn a_placeholder_password_in_a_url_is_not_a_secret() {
+        let url = |user: &str, password: &str| {
+            format!("quote = \"postgres://{user}:{password}@HOST:5432/db\"")
+        };
+        let placeholders = [
+            "PASSWORD",
+            "DB_PASSWORD",
+            "<password>",
+            "${DB_PASSWORD}",
+            "$DB_PASSWORD",
+            "$db_password",
+            "xxxx",
+            "XXXXXX",
+            "****",
+        ];
+        for password in placeholders {
+            assert_eq!(
+                kinds(&url("USER", password)),
+                Vec::<&str>::new(),
+                "{password}"
+            );
+            assert_eq!(
+                kinds(&url("app", password)),
+                Vec::<&str>::new(),
+                "{password}"
+            );
+        }
+        // A value that could be a real password is reported, whatever the user part is.
+        let real = [
+            "hunter2",
+            "Passw0rd",
+            "PASSWORD1",
+            "password",
+            "x9x",
+            "secret*",
+            "$",
+            "$1abc",
+            "<open",
+            "${open",
+            "_",
+        ];
+        for password in real {
+            assert_eq!(
+                kinds(&url("USER", password)),
+                ["password in a URL"],
+                "{password}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_real_password_on_a_line_with_a_placeholder_is_reported() {
+        let line = "see postgres://USER:PASSWORD@HOST/db and postgres://app:hunter2@db.example/app";
+        assert_eq!(kinds(line), ["password in a URL"]);
     }
 
     #[test]

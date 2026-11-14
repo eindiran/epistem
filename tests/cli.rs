@@ -932,3 +932,198 @@ fn a_clone_inherits_the_store_settings_and_fetches_from_its_origin() {
     let added_link = clone.join("epistem/.artifacts/sleep-current/second.bin");
     assert!(fs::symlink_metadata(added_link).unwrap().is_symlink());
 }
+
+#[test]
+fn a_record_inferred_only_from_a_guess_is_a_hypothesis() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.record("guess", "");
+    repo.record(
+        "conclusion",
+        "\n[[stem]]\nprovenance = \"record\"\nid = \"guess\"\n",
+    );
+
+    assert_eq!(
+        repo.ok(&["list"]).stdout,
+        "conclusion  [hypothesis]  medium  topic of conclusion\n\
+         guess  [hypothesis]  medium  topic of guess\n"
+    );
+    let shown = repo.ok(&["show", "conclusion"]);
+    let expected_head = "conclusion [hypothesis] confidence: medium\n\
+                         - stem 1 (record): record `guess` is a hypothesis\n\
+                         Check before relying on it: Run the recheck.\n";
+    assert!(shown.stdout.starts_with(expected_head), "{shown:?}");
+    // A hypothesis is a valid record, so the check has nothing to report.
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn marker_lines_shown_in_a_code_fence_are_left_alone() {
+    let repo = Repo::new();
+    let documented = "# Agents\n\nThe store's block looks like this:\n\n```markdown\n<!-- epistem:begin -->\n<!-- epistem:end -->\n```\n";
+    repo.write("AGENTS.md", documented);
+
+    let check = repo.epistem(&["check"]);
+    assert_eq!(check.code, 1, "{check:?}");
+    assert_eq!(
+        check.stdout,
+        "AGENTS.md: error: there is no epistem block: run `epistem index` [index-block]\n1 error, 0 warnings\n"
+    );
+
+    repo.ok(&["index"]);
+    let agents = repo.read("AGENTS.md");
+    let appended = agents
+        .strip_prefix(documented)
+        .unwrap_or_else(|| panic!("the existing text changed: {agents}"));
+    assert!(
+        appended.starts_with("\n<!-- epistem:begin -->\n## Project knowledge\n"),
+        "{agents}"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn a_source_stem_that_cites_its_own_record_is_an_error() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.record(
+        "self-proof",
+        &source_stem("epistem/self-proof.md", "The claim of self-proof."),
+    );
+
+    let check = repo.epistem(&["check"]);
+    assert_eq!(check.code, 1, "{check:?}");
+    assert_eq!(check.checks(), ["stem-field"]);
+    assert!(
+        check
+            .stdout
+            .contains("`path` is inside `epistem/`: cite a record with a `record` stem"),
+        "{check:?}"
+    );
+    assert_eq!(
+        repo.ok(&["list"]).stdout,
+        "self-proof  [invalid]  medium  topic of self-proof\n"
+    );
+}
+
+#[test]
+fn a_markdown_file_in_a_subdirectory_of_the_store_is_an_error() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.record("in-place", "");
+    repo.write(
+        "epistem/sub/hidden.md",
+        &record_text("hidden", "medium", ""),
+    );
+    repo.write(
+        "epistem/.artifacts/in-place/readme.md",
+        "notes about a capture\n",
+    );
+
+    let check = repo.epistem(&["check"]);
+    assert_eq!(check.code, 1, "{check:?}");
+    assert_eq!(
+        check.stdout,
+        "epistem/sub/hidden.md: error: records must be directly in `epistem/`: move the file there or delete it [record-location]\n1 error, 0 warnings\n"
+    );
+}
+
+#[test]
+fn a_placeholder_password_in_a_quoted_url_passes_the_check() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    let stem = |url: &str| {
+        format!(
+            "\n[[stem]]\nprovenance = \"document\"\ntitle = \"Deployment guide\"\nrevision = \"3\"\nlocator = \"Database\"\nquote = \"DATABASE_URL={url}\"\nobserved = \"2026-11-14\"\n"
+        )
+    };
+    repo.record(
+        "database-url",
+        &stem("postgres://USER:PASSWORD@HOST:5432/db"),
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    repo.record(
+        "database-url",
+        &stem("postgres://app:hunter2@db.example:5432/db"),
+    );
+    let check = repo.epistem(&["check"]);
+    assert_eq!(check.code, 1, "{check:?}");
+    assert_eq!(check.checks(), ["secret"]);
+}
+
+#[test]
+fn impossible_stem_dates_are_errors() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    let stem = "\n[[stem]]\nprovenance = \"command\"\nrun = \"paylane limits\"\noutput = \"batch: 50\"\nobserved = \"2027-01-01\"\nexpires = \"2026-12-01\"\n";
+    repo.record("batch-limit", stem);
+
+    let check = repo.epistem(&["check"]);
+    assert_eq!(check.code, 1, "{check:?}");
+    assert_eq!(
+        check.stdout,
+        "epistem/batch-limit.md: error: stem 1 (command): `expires` (2026-12-01) is before `observed` (2027-01-01) [stem-field]\n\
+         epistem/batch-limit.md: error: stem 1 (command): `observed` is 2027-01-01, more than a day after today (2026-11-14) [stem-field]\n\
+         2 errors, 0 warnings\n"
+    );
+}
+
+/// The clone's `annex.uuid`, which git-annex sets when it initializes the clone.
+fn annex_uuid(repo: &Repo, clone: &Path) -> Option<String> {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(clone)
+        .args(["config", "--get", "annex.uuid"]);
+    repo.isolate(&mut command);
+    let output = command.output().unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).unwrap())
+}
+
+#[test]
+fn only_check_and_artifact_get_initialize_git_annex_in_a_clone() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.record("plain", "");
+    repo.commit_all("a store without artifacts");
+    let plain_clone = repo.base().join("plain-clone");
+    repo.git(&["clone", "--quiet", ".", plain_clone.to_str().unwrap()]);
+    assert_eq!(repo.epistem_in(&plain_clone, &["check"]).code, 0);
+    assert_eq!(
+        annex_uuid(&repo, &plain_clone),
+        None,
+        "nothing to ask git-annex about"
+    );
+
+    let key = repo.add_artifact("sleep-current", b"capture bytes");
+    repo.record("sleep-current", &artifact_stem(ARTIFACT, &key));
+    repo.commit_all("add an artifact");
+    let clone = repo.base().join("clone");
+    repo.git(&["clone", "--quiet", ".", clone.to_str().unwrap()]);
+    for args in [&["list"][..], &["show", "plain"], &["index"]] {
+        assert_eq!(repo.epistem_in(&clone, args).code, 0, "{args:?}");
+    }
+    assert_eq!(
+        annex_uuid(&repo, &clone),
+        None,
+        "reading records does not need git-annex"
+    );
+    assert_eq!(repo.epistem_in(&clone, &["check"]).code, 0);
+    assert!(
+        annex_uuid(&repo, &clone).is_some(),
+        "check asked git-annex about the artifact"
+    );
+
+    let second_clone = repo.base().join("second-clone");
+    repo.git(&["clone", "--quiet", ".", second_clone.to_str().unwrap()]);
+    assert_eq!(
+        repo.epistem_in(&second_clone, &["artifact", "get", ARTIFACT])
+            .code,
+        0
+    );
+    assert!(annex_uuid(&repo, &second_clone).is_some());
+}

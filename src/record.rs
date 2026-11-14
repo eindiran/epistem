@@ -11,7 +11,7 @@ use std::path::{Component, Path};
 
 use crate::date;
 use crate::provenance::{FieldKind, Provenance, field_kind};
-use crate::store::ARTIFACTS_DIR;
+use crate::store::{ARTIFACTS_DIR, STORE_DIR};
 
 /// The line that opens and closes the front matter.
 pub(crate) const FENCE: &str = "+++";
@@ -357,6 +357,18 @@ fn parse_stem(number: usize, table: &toml::Table, issues: &mut Vec<Issue>) -> St
     if present.contains("artifact") != present.contains("key") {
         stem_issue(format!("{label}: `artifact` and `key` are given together"));
     }
+    let date_of = |name: &str| match fields.get(name) {
+        Some(Value::Text(text)) => date::parse(text).map(|date| (date, text.as_str())),
+        _ => None,
+    };
+    if let (Some((observed, observed_text)), Some((expires, expires_text))) =
+        (date_of("observed"), date_of("expires"))
+        && expires < observed
+    {
+        stem_issue(format!(
+            "{label}: `expires` ({expires_text}) is before `observed` ({observed_text})"
+        ));
+    }
 
     Stem { provenance, fields }
 }
@@ -392,6 +404,13 @@ fn convert(kind: FieldKind, name: &str, value: &toml::Value) -> Result<Value, St
             if text.trim().is_empty() {
                 return Err(format!("`{name}` is empty"));
             }
+            if kind == FieldKind::RepoPath && is_in_store(text) {
+                // A stem that quotes its own record always finds the quote, and a quote
+                // of another record says less than a `record` stem naming it.
+                return Err(format!(
+                    "`{name}` is inside `{STORE_DIR}/`: cite a record with a `record` stem and an artifact with `artifact` and `key`"
+                ));
+            }
             let valid = match kind {
                 FieldKind::Sha256 => {
                     text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -418,6 +437,18 @@ fn convert(kind: FieldKind, name: &str, value: &toml::Value) -> Result<Value, St
             }
         }
     }
+}
+
+/// Whether a path relative to the repository root is in the store directory. The name is
+/// compared without regard to case, since the default macOS and Windows filesystems
+/// would open the same directory.
+fn is_in_store(path: &str) -> bool {
+    Path::new(path).components().next().is_some_and(|first| {
+        first
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(STORE_DIR))
+    })
 }
 
 /// Whether a relative path has only normal components, so that joining it to a directory
@@ -718,6 +749,51 @@ Confidence is medium: one board and one run.
                 "{artifact}"
             );
         }
+    }
+
+    #[test]
+    fn a_source_stem_cannot_cite_a_file_in_the_store() {
+        let stem = |path: &str| {
+            record_with_stems(&format!(
+                "[[stem]]\nprovenance = \"source\"\npath = \"{path}\"\nquote = \"q\"\n"
+            ))
+        };
+        for path in [
+            "epistem/r.md",
+            "epistem/other.md",
+            "epistem/.artifacts/r/a.bin",
+            "Epistem/r.md",
+        ] {
+            assert_eq!(
+                messages(&stem(path), "r"),
+                [
+                    "stem 1 (source): `path` is inside `epistem/`: cite a record with a `record` stem and an artifact with `artifact` and `key`"
+                ],
+                "{path}"
+            );
+        }
+        // A directory whose name only starts the same way is not the store.
+        assert_eq!(
+            messages(&stem("epistemology/notes.txt"), "r"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn an_expiry_before_the_observation_is_reported() {
+        let stem = |observed: &str, expires: &str| {
+            record_with_stems(&format!(
+                "[[stem]]\nprovenance = \"command\"\nrun = \"x\"\noutput = \"y\"\nobserved = \"{observed}\"\nexpires = \"{expires}\"\n"
+            ))
+        };
+        assert_eq!(
+            messages(&stem("2027-01-01", "2026-12-01"), "r"),
+            ["stem 1 (command): `expires` (2026-12-01) is before `observed` (2027-01-01)"]
+        );
+        assert_eq!(
+            messages(&stem("2026-12-01", "2026-12-01"), "r"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

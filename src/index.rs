@@ -61,26 +61,64 @@ pub(crate) fn render(index_lines: &[String]) -> String {
     format!("{BEGIN}\n{}\n{END}", body.trim_end())
 }
 
+/// A Markdown code fence line: three or more backticks or tildes after at most three
+/// spaces. Returns the fence character, the length of the run, and the rest of the line.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent..];
+    let marker = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let length = rest.chars().take_while(|c| *c == marker).count();
+    (length >= 3).then(|| (marker, length, &rest[length..]))
+}
+
 /// The byte range of the block in `text`, from the start of the [`BEGIN`] line to the
 /// end of the [`END`] marker. `None` when `text` has neither marker.
+///
+/// Marker lines inside a fenced code block are not markers. A file that shows the
+/// markers as an example would otherwise have its example overwritten.
 fn find(text: &str) -> Result<Option<(usize, usize)>, String> {
     let mut begin = None;
     let mut end = None;
+    // The character and length of the fence that is open, as CommonMark closes a fence
+    // only with the same character, at least as long, and nothing after it.
+    let mut open_fence: Option<(char, usize)> = None;
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        if let Some((marker, length, rest)) = fence(line) {
+            match open_fence {
+                // Backticks after the run make it inline code, which opens nothing.
+                None if marker == '~' || !rest.contains('`') => {
+                    open_fence = Some((marker, length));
+                }
+                Some((opened, opened_length))
+                    if marker == opened && length >= opened_length && rest.trim().is_empty() =>
+                {
+                    open_fence = None;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if open_fence.is_some() {
+            continue;
+        }
         let trimmed = line.trim();
         if trimmed == BEGIN {
             if begin.is_some() {
                 return Err(format!("{AGENTS_FILE} has more than one `{BEGIN}` line"));
             }
-            begin = Some(offset);
+            begin = Some(start);
         } else if trimmed == END {
             if end.is_some() {
                 return Err(format!("{AGENTS_FILE} has more than one `{END}` line"));
             }
-            end = Some(offset + line.trim_end().len());
+            end = Some(start + line.trim_end().len());
         }
-        offset += line.len();
     }
     match (begin, end) {
         (None, None) => Ok(None),
@@ -253,6 +291,45 @@ mod tests {
             assert!(err.contains(expected), "{err}");
             assert!(current(&text).is_err());
         }
+    }
+
+    #[test]
+    fn markers_shown_in_a_code_fence_are_not_the_block() {
+        let block = render(&sample_lines());
+        for (open, close) in [("```", "```"), ("~~~", "~~~"), ("````markdown", "`````")] {
+            let text = format!(
+                "# Agents\n\nThe block looks like this:\n\n{open}\n{BEGIN}\n- records\n{END}\n{close}\n"
+            );
+            assert_eq!(current(&text), Ok(None), "{open}");
+            assert_eq!(
+                replace(&text, &block),
+                Ok(format!("{text}\n{block}\n")),
+                "{open}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_block_after_a_closed_fence_is_found() {
+        let block = render(&[]);
+        let text = format!("```\n{BEGIN}\n{END}\n```\n\n{block}\n");
+        assert_eq!(current(&text), Ok(Some(block.as_str())));
+    }
+
+    #[test]
+    fn only_a_matching_fence_line_closes_a_fence() {
+        // Each line after the opening fence looks like a fence and does not close it:
+        // too short, the other character, or followed by text.
+        for not_a_close in ["```", "~~~~", "```` and text"] {
+            let text = format!("````\n{not_a_close}\n{BEGIN}\n{END}\n````\n");
+            assert_eq!(current(&text), Ok(None), "{not_a_close}");
+        }
+        // A longer run of the same character does close it.
+        let closed = format!("````\n`````\n{BEGIN}\n{END}\n");
+        assert!(current(&closed).unwrap().is_some());
+        // A line of backticks with more backticks in it is inline code and opens nothing.
+        let inline = format!("```code``` in a sentence\n{BEGIN}\n{END}\n");
+        assert!(current(&inline).unwrap().is_some());
     }
 
     #[test]
