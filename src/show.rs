@@ -51,12 +51,20 @@ fn render(file: &RecordFile, assessment: &Assessment) -> String {
     lines.join("\n") + "\n"
 }
 
-/// Prints every record in the store, one per line.
-pub(crate) fn list(store: &Store, today: Date, out: &mut dyn Write) -> Result<(), Error> {
+/// Prints the records in the store, one per line. With `only`, prints the records in
+/// that state, and nothing when there are none.
+pub(crate) fn list(
+    store: &Store,
+    only: Option<State>,
+    today: Date,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
     let files = store.load()?;
     let assessments = state::assess(store.root(), &files, today);
     for (file, assessment) in files.iter().zip(&assessments) {
-        writeln!(out, "{}", list_line(file, assessment)).map_err(Error::Output)?;
+        if only.is_none_or(|state| state == assessment.state) {
+            writeln!(out, "{}", list_line(file, assessment)).map_err(Error::Output)?;
+        }
     }
     Ok(())
 }

@@ -88,9 +88,35 @@ pub(crate) fn is_initialized(root: &Path) -> Result<bool, Error> {
     Ok(git::config(root, "annex.uuid")?.is_some_and(|uuid| !uuid.is_empty()))
 }
 
+/// What a failed git-annex command reported: the first line it printed on standard error
+/// that is not empty. The lines after it are a Haskell exception report of the same
+/// failure, which tells the reader nothing more.
+fn first_line(stderr: &str) -> String {
+    stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("no reason given")
+        .to_owned()
+}
+
+/// Runs a git-annex command and returns its standard output. Fails when the command
+/// exits with a failure.
+fn run_ok(root: &Path, args: &[&str]) -> Result<String, Error> {
+    let output = git::run(root, args)?;
+    if output.success {
+        Ok(output.stdout)
+    } else {
+        Err(Error::Command {
+            command: git::describe(args),
+            detail: first_line(&output.stderr),
+        })
+    }
+}
+
 /// Runs `git annex init`.
 pub(crate) fn init(root: &Path) -> Result<(), Error> {
-    git::run_ok(root, &["annex", "init"]).map(drop)
+    run_ok(root, &["annex", "init"]).map(drop)
 }
 
 /// Whether `git annex add` puts a file under a dot directory into the annex. Without
@@ -101,13 +127,13 @@ pub(crate) fn dotfiles_enabled(root: &Path) -> Result<bool, Error> {
     if local.success {
         return Ok(local.stdout.trim() == "true");
     }
-    let shared = git::run_ok(root, &["annex", "config", "--get", "annex.dotfiles"])?;
+    let shared = run_ok(root, &["annex", "config", "--get", "annex.dotfiles"])?;
     Ok(shared.trim() == "true")
 }
 
 /// Sets `annex.dotfiles` on the git-annex branch, which applies it to every clone.
 pub(crate) fn enable_dotfiles(root: &Path) -> Result<(), Error> {
-    git::run_ok(
+    run_ok(
         root,
         &["annex", "config", "--set", "annex.dotfiles", "true"],
     )
@@ -173,7 +199,7 @@ fn run_json(root: &Path, args: &[&str]) -> Result<Vec<Line>, Error> {
     if lines.is_empty() && !output.success {
         return Err(Error::Command {
             command,
-            detail: output.stderr.trim().to_owned(),
+            detail: first_line(&output.stderr),
         });
     }
     Ok(lines)

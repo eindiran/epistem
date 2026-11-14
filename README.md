@@ -45,6 +45,12 @@ The file has the required fields for each stem, left empty. Fill them in, set
 the reason for the confidence. A record with no stems is a hypothesis, and so is a
 record inferred only from hypotheses.
 
+`assessed` is an optional field: the day you last judged `confidence` against the
+stems, as `YYYY-MM-DD`. `epistem new` does not write it. When you add or replace a stem
+later and the confidence stays the same, add `assessed` or set it to that day. That is
+how a record says the value was judged again, and it clears the `confidence-unchanged`
+error.
+
 The `run` field of a `command` stem holds one command. When the method has several
 steps, commit a script that carries them out and prints what the record quotes, and
 make `run` the command that runs it. Rechecking the record is then one command.
@@ -79,12 +85,13 @@ the code they describe.
 | --- | --- |
 | `epistem init` | Creates the store directory, initializes git-annex, sets `annex.dotfiles`, writes the `AGENTS.md` block |
 | `epistem new <id> --topic <text> [--confidence low\|medium\|high] [--recheck <text>] [--stem <provenance>]...` | Creates `epistem/<id>.md`. Never overwrites a record |
-| `epistem check [--base <rev>]` | Lints the store. The checks are listed in the design document |
+| `epistem check [--staged] [--strict] [--format text\|json] [--agent-hook] [--base <rev>]` | Lints the store. The checks are listed in the design document, and the flags in [documentation/hooks.md](documentation/hooks.md) |
 | `epistem index` | Rewrites the text between `<!-- epistem:begin -->` and `<!-- epistem:end -->` in `AGENTS.md`. Appends the block when the file has none. Marker lines inside a fenced code block are ignored |
-| `epistem list` | One line per record, in id order: id, state, confidence, topic |
+| `epistem list [--state <state>]` | One line per record, in id order: id, state, confidence, topic. With `--state`, only the records in that state, and no output when there are none |
 | `epistem show <id>` | The record's state, the reasons for it, the recheck procedure when it is needed, then the file |
 | `epistem artifact add <file> [--record <id>]` | Annexes a file as `epistem/.artifacts/<id>/<file>` and prints its path and key. A file already at that path is annexed in place and needs no `--record` |
 | `epistem artifact get <path>` | Fetches an artifact's content from a git-annex remote and prints its absolute path. Takes the path as a stem cites it (`.artifacts/<id>/<file>`) or a file path |
+| `epistem hook install`, `epistem hook remove` | Adds `epistem check --staged` to the repository's git pre-commit hook, keeping what the hook runs already, or takes it out again |
 
 Every command takes `--root <dir>` to work on the repository that contains `<dir>`
 in place of the current directory.
@@ -93,9 +100,9 @@ in place of the current directory.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Success. `check` found no errors (it may have printed warnings) |
-| 1 | `check` found at least one error |
-| 2 | The command could not be carried out. The reason is on standard error |
+| 0 | Success. `check` found no errors (it may have printed warnings), or the repository has no store |
+| 1 | `check` found at least one error, or a warning with `--strict` |
+| 2 | The command could not be carried out. The reason is on standard error. Also a failing `check --agent-hook` |
 
 ### Check output
 
@@ -118,6 +125,13 @@ The name in brackets identifies the check.
   and an artifact with `artifact` and `key`.
 - `expires` cannot be before the stem's `observed`, and `observed` cannot be more than
   one day after today.
+- Changing a record's stems is an error (`confidence-unchanged`) until `confidence`
+  changes or `assessed` is added or set to a new day. The stems are compared with the
+  record at `HEAD`, or at `--base`.
+- A record that has `assessed` cannot have it before the `observed` of any stem
+  (`confidence-outdated`): the evidence would be newer than the judgment of it.
+- `epistem check` reads the work tree. In a commit hook use `--staged`, which reads what
+  the commit records.
 - A URL with a password is reported as a secret unless the password part is a
   placeholder: `PASSWORD`, `<password>`, `$NAME`, `${NAME}`, `xxxx`, or `****`.
 
@@ -155,29 +169,17 @@ guess from a second record does not make either one supported.
   what initialization writes, and how to prevent it are recorded in
   `epistem/annex-auto-init.md` and the records that cite it.
 
-## Running the check on commit
+## Running the check automatically
 
-With `epistem` on `PATH`, as a local [pre-commit](https://pre-commit.com) hook:
+[documentation/hooks.md](documentation/hooks.md) has the configuration for each of
+these and says what was tested.
 
-```yaml
-- repo: local
-  hooks:
-    - id: epistem-check
-      name: epistem check
-      entry: epistem check
-      language: system
-      pass_filenames: false
-      always_run: true
-      verbose: true
-```
-
-`verbose` makes pre-commit show warnings from a passing run. The confidence warning
-compares stems with `HEAD` by default. In CI, pass the branch point, with the
-repository's default branch in place of `<branch>`:
-
-```bash
-epistem check --base "$(git merge-base origin/<branch> HEAD)"
-```
+| Where | How |
+| --- | --- |
+| [pre-commit](https://pre-commit.com) | The `epistem-check` hook that this repository defines, or a local hook that runs `epistem check --staged` |
+| Plain git hook | `epistem hook install` |
+| Agent harness | `epistem check --agent-hook` when the agent stops, and `epistem list --state needs-recheck` when a session starts |
+| CI | `epistem check --base "$(git merge-base origin/<branch> HEAD)"` |
 
 ## Loading the block
 
@@ -197,15 +199,18 @@ make check
 | `make test` | Runs the unit and integration tests |
 | `make lint` | Runs clippy with warnings denied, `cargo audit`, and `shellcheck` on `scripts/` |
 | `make deny` | Runs `cargo deny check` |
+| `make store-check` | Runs `epistem check` on this repository's own store, as it is in the work tree |
 | `make format` | Runs `cargo fmt` |
-| `make check` | Format check, lint, deny, test, and `pre-commit run --all-files` |
+| `make check` | Format check, lint, deny, test, store-check, and `pre-commit run --all-files` |
 
 - The integration tests in `tests/cli.rs` run the built binary against git repositories
   in temporary directories, with a git-annex `type=directory` special remote. They need
   `git`, a git-annex of the minimum version, and `bash` on `PATH`.
-- The repository has a store of its own in `epistem/`. Run `epistem check` here after
-  changing code that a record quotes. `scripts/measure-annex-init.sh` reproduces the
-  git-annex measurements those records cite, and the integration tests run it.
+- The repository has a store of its own in `epistem/`. `make store-check` checks it as
+  it is in the work tree, and the `epistem-check` hook in `.pre-commit-config.yaml`
+  checks it as staged. Run `pre-commit install` once in a clone so that commits run the
+  hooks. `scripts/measure-annex-init.sh` reproduces the git-annex measurements the
+  records cite, and the integration tests run it.
 - `EPISTEM_TODAY=YYYY-MM-DD` overrides today's date, which decides stem expiry.
 - The wording of the `AGENTS.md` block is in `src/agents_block.md` and nowhere else.
 - The budget limits are constants in `src/budget.rs`.
@@ -216,6 +221,9 @@ make check
 | `record`, `provenance` | The record format: parser, field rules, required fields per provenance |
 | `store` | Paths and loading of record files |
 | `check`, `secrets`, `budget` | The checks |
+| `staged` | The files the check reads, exported from the git index for `--staged` |
+| `report` | The check's text and JSON output, and when a run fails |
+| `hook` | The git pre-commit hook |
 | `state` | Computed state and stem staleness |
 | `index` | The `AGENTS.md` block |
 | `annex`, `git` | Wrappers around the two programs |

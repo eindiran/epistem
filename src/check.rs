@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::Path;
 
 use jiff::civil::Date;
+use serde::Serialize;
 
 use crate::annex::{self, Availability};
 use crate::budget::{MAX_RECORD_BYTES, MAX_RECORDS, MAX_TOPIC_CHARS};
@@ -19,11 +20,13 @@ use crate::index;
 use crate::provenance::Provenance;
 use crate::record::{self, Scope, Stem};
 use crate::secrets;
+use crate::staged::Snapshot;
 use crate::state;
 use crate::store::{AGENTS_FILE, ARTIFACTS_DIR, RecordFile, STORE_DIR, Store, id_order};
 
 /// Whether a finding fails the run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Severity {
     Error,
     Warning,
@@ -39,7 +42,7 @@ impl fmt::Display for Severity {
 }
 
 /// One problem found in the store.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Finding {
     pub(crate) severity: Severity,
     /// A stable name for the check, printed in brackets after the message.
@@ -50,7 +53,7 @@ pub(crate) struct Finding {
 }
 
 impl Finding {
-    fn error(check: &'static str, location: impl Into<String>, message: String) -> Self {
+    pub(crate) fn error(check: &'static str, location: impl Into<String>, message: String) -> Self {
         Self {
             severity: Severity::Error,
             check,
@@ -59,7 +62,11 @@ impl Finding {
         }
     }
 
-    fn warning(check: &'static str, location: impl Into<String>, message: String) -> Self {
+    pub(crate) fn warning(
+        check: &'static str,
+        location: impl Into<String>,
+        message: String,
+    ) -> Self {
         Self {
             severity: Severity::Warning,
             check,
@@ -94,30 +101,69 @@ pub(crate) const ARTIFACT_BLOB: &str = "artifact-blob";
 pub(crate) const ARTIFACT_KEY: &str = "artifact-key";
 pub(crate) const ARTIFACT_COPIES: &str = "artifact-copies";
 pub(crate) const CONFIDENCE_UNCHANGED: &str = "confidence-unchanged";
+pub(crate) const CONFIDENCE_OUTDATED: &str = "confidence-outdated";
 
 /// The revision that stems are compared against when `--base` is not given.
 const DEFAULT_BASE: &str = "HEAD";
 
-/// Runs every check on `store`.
+/// What a run of the checks reads and compares against.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Options<'a> {
+    pub(crate) today: Date,
+    /// The revision that the confidence check compares stems against. `None` means
+    /// `HEAD`, and that check is skipped in a repository with no commits.
+    pub(crate) base: Option<&'a str>,
+    /// Read the records, `AGENTS.md`, and the files that `source` stems cite from the git
+    /// index, which is what a commit records, and not from the work tree.
+    pub(crate) staged: bool,
+}
+
+/// Runs every check on the store of `repo`.
 ///
-/// `base` is the revision that the confidence check compares stems against. `None` means
-/// `HEAD`, and that check is skipped in a repository with no commits.
-pub(crate) fn run(store: &Store, today: Date, base: Option<&str>) -> Result<Vec<Finding>, Error> {
-    let files = store.load()?;
+/// Returns `None` when the repository has no store: no store directory and no epistem
+/// block in `AGENTS.md`. A hook that runs in every repository then has nothing to
+/// report.
+pub(crate) fn run(repo: &Store, options: Options) -> Result<Option<Vec<Finding>>, Error> {
+    let Options {
+        today,
+        base,
+        staged,
+    } = options;
+    let snapshot = if staged {
+        Some(Snapshot::of_store(repo)?)
+    } else {
+        None
+    };
+    // Where the records, the block, and cited files are read. git and git-annex are
+    // always asked about the repository itself.
+    let content = snapshot.as_ref().map_or(repo, Snapshot::store);
+    let agents = index::read_agents(content)?;
+    if !content.dir().is_dir() && index::current(&agents) == Ok(None) {
+        return Ok(None);
+    }
+    let files = content.load()?;
+    if let Some(snapshot) = &snapshot {
+        let cited: Vec<&str> = stems(&files)
+            .filter(|(_, _, stem)| stem.provenance == Some(Provenance::Source))
+            .filter_map(|(_, _, stem)| stem.text("path"))
+            .collect();
+        snapshot.add(&cited)?;
+    }
     let mut findings = format(&files);
-    findings.extend(misplaced(store)?);
+    findings.extend(misplaced(content)?);
     findings.extend(observations(&files, today));
-    findings.extend(sources(store.root(), &files));
+    findings.extend(assessments(&files, today));
+    findings.extend(sources(content.root(), &files));
     findings.extend(premises(&files));
     findings.extend(expiry(&files, today));
     findings.extend(secret_scan(&files));
     findings.extend(budget(&files));
-    findings.extend(index_block(&files, &index::read_agents(store)?));
-    findings.extend(artifacts(store.root(), &files)?);
-    findings.extend(confidence(store.root(), &files, base)?);
+    findings.extend(index_block(&files, &agents));
+    findings.extend(artifacts(repo.root(), &files)?);
+    findings.extend(confidence(repo.root(), &files, base, staged)?);
     // Stable, so one record's findings stay in the order the checks ran.
     findings.sort_by(|a, b| id_order(&a.location).cmp(id_order(&b.location)));
-    Ok(findings)
+    Ok(Some(findings))
 }
 
 /// The stems of every readable record, with the record's file and each stem's label.
@@ -217,13 +263,54 @@ fn misplaced(store: &Store) -> Result<Vec<Finding>, Error> {
         .collect())
 }
 
-/// Days an `observed` date may be ahead of today. The writer's time zone can be a day
-/// ahead of the one the check runs in.
-const OBSERVED_SLACK_DAYS: i32 = 1;
+/// Days an `observed` or `assessed` date may be ahead of today. The writer's time zone
+/// can be a day ahead of the one the check runs in.
+const FUTURE_SLACK_DAYS: i32 = 1;
+
+/// Records whose `assessed` date has not happened yet, and records with a stem observed
+/// after the confidence was last judged. A record without the field has neither.
+fn assessments(files: &[RecordFile], today: Date) -> Vec<Finding> {
+    let latest = date::days_after(today, FUTURE_SLACK_DAYS).unwrap_or(today);
+    let mut findings = Vec::new();
+    for file in files {
+        let Some(assessed) = file.record().and_then(|record| record.assessed) else {
+            continue;
+        };
+        if assessed > latest {
+            findings.push(Finding::error(
+                RECORD_FORMAT,
+                file.rel_path(),
+                format!("`assessed` is {assessed}, more than a day after today ({today})"),
+            ));
+        }
+        // The newest evidence, and the first stem that holds it. A stem dated after
+        // today is reported on its own and is no evidence of anything yet.
+        let newest = file
+            .stems()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, stem)| Some((date::parse(stem.text("observed")?)?, index)))
+            .filter(|(observed, _)| *observed <= latest)
+            .min_by_key(|(observed, index)| (std::cmp::Reverse(*observed), *index));
+        if let Some((observed, index)) = newest
+            && assessed < observed
+        {
+            let label = file.stems()[index].label(index);
+            findings.push(Finding::error(
+                CONFIDENCE_OUTDATED,
+                file.rel_path(),
+                format!(
+                    "`assessed` is {assessed}, before {label} was observed on {observed}: judge `confidence` against the stems again and set `assessed` to that day"
+                ),
+            ));
+        }
+    }
+    findings
+}
 
 /// Stems whose `observed` date has not happened yet.
 fn observations(files: &[RecordFile], today: Date) -> Vec<Finding> {
-    let latest = date::days_after(today, OBSERVED_SLACK_DAYS).unwrap_or(today);
+    let latest = date::days_after(today, FUTURE_SLACK_DAYS).unwrap_or(today);
     stems(files)
         .filter_map(|(file, label, stem)| {
             let observed = stem.text("observed")?;
@@ -342,7 +429,7 @@ fn citations(files: &[RecordFile]) -> Vec<Citation<'_>> {
 /// that do not match, and artifacts with no known copy.
 fn artifacts(root: &Path, files: &[RecordFile]) -> Result<Vec<Finding>, Error> {
     let artifacts_dir = format!("{STORE_DIR}/{ARTIFACTS_DIR}");
-    let tracked = git::tracked(root, &artifacts_dir)?;
+    let tracked = git::tracked(root, &[&artifacts_dir])?;
     let cited = citations(files);
     match annex::probe(root)? {
         Availability::Usable => {}
@@ -439,11 +526,14 @@ fn stems_differ(before: &[Stem], after: &[Stem]) -> bool {
     sorted(before) != sorted(after)
 }
 
-/// Records whose stems differ from `base` while their `confidence` is the same.
+/// Records whose stems differ from `base` while `confidence` and `assessed` are the same,
+/// so nothing shows that the writer judged the confidence against the new stems. Adding
+/// `assessed` to a record that had none is a change.
 fn confidence(
     root: &Path,
     files: &[RecordFile],
     base: Option<&str>,
+    staged: bool,
 ) -> Result<Vec<Finding>, Error> {
     let rev = base.unwrap_or(DEFAULT_BASE);
     if !git::is_commit(root, rev)? {
@@ -453,7 +543,7 @@ fn confidence(
             None => Ok(Vec::new()),
         };
     }
-    let changed: BTreeSet<String> = git::changed_since(root, rev, STORE_DIR)?
+    let changed: BTreeSet<String> = git::changed_since(root, rev, STORE_DIR, staged)?
         .into_iter()
         .collect();
     let mut findings = Vec::new();
@@ -471,13 +561,14 @@ fn confidence(
         };
         if let Some(confidence) = now.confidence
             && before.record.confidence == Some(confidence)
+            && before.record.assessed == now.assessed
             && stems_differ(&before.record.stems, &now.stems)
         {
-            findings.push(Finding::warning(
+            findings.push(Finding::error(
                 CONFIDENCE_UNCHANGED,
                 path,
                 format!(
-                    "its stems changed since {rev} and `confidence` is still `{confidence}`: confirm the value or update it"
+                    "its stems changed since {rev} while `confidence` (`{confidence}`) and `assessed` did not: judge the confidence against the stems again, then change it or set `assessed` to today, adding the field if the record has none"
                 ),
             ));
         }
@@ -604,6 +695,62 @@ mod tests {
             summary(&observations(&files, TODAY)),
             [
                 "epistem/c-later.md: error: stem 1 (record): `observed` is 2026-11-16, more than a day after today (2026-11-14) [stem-field]"
+            ]
+        );
+    }
+
+    /// A record assessed on `assessed`, with one `record` stem per date in `observed`.
+    fn assessed_on(id: &str, assessed: &str, observed: &[&str]) -> RecordFile {
+        let stems: Vec<String> = observed
+            .iter()
+            .map(|date| {
+                format!("[[stem]]\nprovenance = \"record\"\nid = \"x\"\nobserved = \"{date}\"\n")
+            })
+            .collect();
+        let text = record(id, "t", &stems.concat(), "A claim.")
+            .text
+            .replace("recheck = ", &format!("{assessed}\nrecheck = "));
+        RecordFile::from_bytes(id.to_owned(), text.as_bytes())
+    }
+
+    #[test]
+    fn an_assessment_older_than_the_evidence_is_an_error() {
+        let files = [
+            assessed_on("a-same-day", "assessed = \"2026-11-10\"", &["2026-11-10"]),
+            assessed_on(
+                "b-older",
+                "assessed = \"2026-11-10\"",
+                &["2026-11-01", "2026-11-12", "2026-11-12"],
+            ),
+            assessed_on("c-no-stems", "assessed = \"2026-11-10\"", &[]),
+            // A stem dated after today is an error of its own.
+            assessed_on(
+                "c-future-stem",
+                "assessed = \"2026-11-10\"",
+                &["2027-01-01"],
+            ),
+            // The field is optional, and a record without it has nothing to compare.
+            assessed_on("d-without", "", &["2026-11-12"]),
+        ];
+        assert_eq!(
+            summary(&assessments(&files, TODAY)),
+            [
+                "epistem/b-older.md: error: `assessed` is 2026-11-10, before stem 2 (record) was observed on 2026-11-12: judge `confidence` against the stems again and set `assessed` to that day [confidence-outdated]"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_assessment_dated_after_today_is_an_error() {
+        // One day of slack, as for `observed`.
+        let files = [
+            assessed_on("a-tomorrow", "assessed = \"2026-11-15\"", &[]),
+            assessed_on("b-later", "assessed = \"2026-11-16\"", &[]),
+        ];
+        assert_eq!(
+            summary(&assessments(&files, TODAY)),
+            [
+                "epistem/b-later.md: error: `assessed` is 2026-11-16, more than a day after today (2026-11-14) [record-format]"
             ]
         );
     }

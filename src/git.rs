@@ -79,10 +79,38 @@ pub(crate) struct Tracked {
 /// The mode git gives a symbolic link, which is what a locked annexed file is.
 pub(crate) const SYMLINK_MODE: &str = "120000";
 
-/// The files in the index under `pathspec`, a path relative to the repository root.
-pub(crate) fn tracked(root: &Path, pathspec: &str) -> Result<Vec<Tracked>, Error> {
-    let stdout = run_ok(root, &["ls-files", "--stage", "-z", "--", pathspec])?;
-    Ok(parse_tracked(&stdout))
+/// The files in the index at or under `paths`, which are relative to the repository
+/// root. The paths are taken literally, so `*` and a leading `:` have no special meaning.
+pub(crate) fn tracked(root: &Path, paths: &[&str]) -> Result<Vec<Tracked>, Error> {
+    let mut args = vec!["--literal-pathspecs", "ls-files", "--stage", "-z", "--"];
+    args.extend(paths);
+    Ok(parse_tracked(&run_ok(root, &args)?))
+}
+
+/// Most files named on one `git checkout-index` command line, to stay far below the
+/// limit on the length of a command line.
+const CHECKOUT_BATCH: usize = 200;
+
+/// Writes the staged content of `paths` under `dir`, each at its path relative to the
+/// repository root. Every path has to be a file in the index.
+pub(crate) fn checkout_index(root: &Path, dir: &Path, paths: &[&str]) -> Result<(), Error> {
+    // git appends each path to the prefix as text, so the prefix ends with a separator.
+    let prefix = format!("--prefix={}/", dir.display());
+    for batch in paths.chunks(CHECKOUT_BATCH) {
+        let mut args = vec!["checkout-index", "--force", prefix.as_str(), "--"];
+        args.extend(batch);
+        run_ok(root, &args)?;
+    }
+    Ok(())
+}
+
+/// The path git uses for `name` inside the repository's git directory, such as
+/// `hooks/pre-commit`. It follows `core.hooksPath` and, in a linked worktree, leads to
+/// the directory that the worktrees share.
+pub(crate) fn git_path(root: &Path, name: &str) -> Result<PathBuf, Error> {
+    let stdout = run_ok(root, &["rev-parse", "--git-path", name])?;
+    // git prints the path relative to the directory it ran in.
+    Ok(root.join(stdout.trim_end_matches(['\r', '\n'])))
 }
 
 /// Parses `git ls-files --stage -z`: `<mode> <object> <stage>\t<path>` entries separated
@@ -107,9 +135,20 @@ pub(crate) fn is_commit(root: &Path, rev: &str) -> Result<bool, Error> {
     Ok(run(root, &["rev-parse", "--verify", "--quiet", &spec])?.success)
 }
 
-/// Tracked files under `pathspec` whose work tree content differs from `rev`.
-pub(crate) fn changed_since(root: &Path, rev: &str, pathspec: &str) -> Result<Vec<String>, Error> {
-    let stdout = run_ok(root, &["diff", "--name-only", "-z", rev, "--", pathspec])?;
+/// Tracked files under `pathspec` that differ from `rev`: in the index when `staged`,
+/// and in the work tree otherwise.
+pub(crate) fn changed_since(
+    root: &Path,
+    rev: &str,
+    pathspec: &str,
+    staged: bool,
+) -> Result<Vec<String>, Error> {
+    let mut args = vec!["diff", "--name-only", "-z"];
+    if staged {
+        args.push("--cached");
+    }
+    args.extend([rev, "--", pathspec]);
+    let stdout = run_ok(root, &args)?;
     Ok(stdout
         .split('\0')
         .filter(|path| !path.is_empty())

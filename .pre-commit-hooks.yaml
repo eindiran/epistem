@@ -1,0 +1,8 @@
+---
+- id: epistem-check
+  name: epistem check
+  description: Lint the epistem store as it is staged for the commit.
+  entry: epistem check --staged
+  language: rust
+  pass_filenames: false
+  always_run: true

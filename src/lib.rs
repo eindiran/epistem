@@ -16,13 +16,16 @@ mod cli;
 mod date;
 mod error;
 mod git;
+mod hook;
 mod index;
 mod init;
 mod new;
 mod provenance;
 mod record;
+mod report;
 mod secrets;
 mod show;
+mod staged;
 mod state;
 mod store;
 

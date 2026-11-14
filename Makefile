@@ -10,9 +10,10 @@ help:
 	@printf '  test          Run the test suite (needs git and git-annex)\n'
 	@printf '  lint          Run clippy, cargo audit, and shellcheck (read-only)\n'
 	@printf '  deny          Check licenses, bans, sources, advisories\n'
+	@printf '  store-check   Run epistem check on the store in epistem/\n'
 	@printf '  format        Apply cargo fmt in place\n'
 	@printf '  format-check  Check formatting without changing files\n'
-	@printf '  check         format-check, lint, deny, test, and pre-commit\n'
+	@printf '  check         format-check, lint, deny, test, store-check, pre-commit\n'
 	@printf '  clean         Remove build artifacts\n'
 
 .PHONY: all
@@ -44,8 +45,12 @@ format:
 format-check:
 	cargo fmt --check
 
+.PHONY: store-check
+store-check:
+	cargo run --quiet -- check
+
 .PHONY: check
-check: format-check lint deny test
+check: format-check lint deny test store-check
 	pre-commit run --all-files
 
 .PHONY: clean

@@ -150,6 +150,12 @@ mod tests {
     }
 
     #[test]
+    fn the_optional_assessed_date_is_left_to_the_writer() {
+        let text = template(&draft(&[Provenance::Command]), TODAY);
+        assert!(!text.contains("assessed"), "{text}");
+    }
+
+    #[test]
     fn every_provenance_gets_its_required_fields_and_no_others() {
         for provenance in Provenance::ALL {
             let text = template(&draft(&[provenance]), TODAY);

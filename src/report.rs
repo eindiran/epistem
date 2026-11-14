@@ -1,0 +1,160 @@
+//! How `epistem check` reports its findings: as text or as JSON, and whether the run
+//! fails.
+
+use serde::Serialize;
+
+use crate::check::{Finding, Severity};
+
+/// The output format of `epistem check`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Format {
+    /// One line per finding, then a line with the counts
+    Text,
+    /// One JSON object with the findings and the counts
+    Json,
+}
+
+/// The findings of one run and how many of each severity there are.
+#[derive(Debug, Serialize)]
+pub(crate) struct Report<'a> {
+    findings: &'a [Finding],
+    errors: usize,
+    warnings: usize,
+}
+
+fn counted(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+impl<'a> Report<'a> {
+    pub(crate) fn new(findings: &'a [Finding]) -> Self {
+        let errors = findings
+            .iter()
+            .filter(|finding| finding.severity == Severity::Error)
+            .count();
+        Self {
+            findings,
+            errors,
+            warnings: findings.len() - errors,
+        }
+    }
+
+    /// Whether the run fails: on any error, and with `strict` on any warning as well.
+    pub(crate) fn fails(&self, strict: bool) -> bool {
+        self.errors > 0 || (strict && self.warnings > 0)
+    }
+
+    /// The report in `format`, ending with a newline.
+    pub(crate) fn render(&self, format: Format) -> String {
+        match format {
+            Format::Text => {
+                let mut lines: Vec<String> =
+                    self.findings.iter().map(ToString::to_string).collect();
+                lines.push(format!(
+                    "{}, {}",
+                    counted(self.errors, "error"),
+                    counted(self.warnings, "warning")
+                ));
+                lines.join("\n") + "\n"
+            }
+            Format::Json => {
+                // Serializing strings and integers cannot fail.
+                let mut text = serde_json::to_string(self).unwrap_or_default();
+                text.push('\n');
+                text
+            }
+        }
+    }
+}
+
+/// Whether a hook's input says that the agent is already continuing because a stop hook
+/// held it. `input` is the JSON object an agent harness writes to a hook's standard
+/// input. Anything else is taken as no.
+pub(crate) fn stop_hook_active(input: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(input)
+        .ok()
+        .and_then(|value| value.get("stop_hook_active")?.as_bool())
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check::{BUDGET, STEM_EXPIRED};
+
+    fn findings() -> Vec<Finding> {
+        vec![
+            Finding::error(BUDGET, "epistem/a.md", "the file is \"big\"".to_owned()),
+            Finding::warning(STEM_EXPIRED, "epistem/b.md", "stem 1: expired".to_owned()),
+        ]
+    }
+
+    #[test]
+    fn counts_are_pluralized() {
+        assert_eq!(counted(0, "error"), "0 errors");
+        assert_eq!(counted(1, "warning"), "1 warning");
+        assert_eq!(counted(2, "error"), "2 errors");
+    }
+
+    #[test]
+    fn text_is_one_line_per_finding_and_then_the_counts() {
+        let findings = findings();
+        assert_eq!(
+            Report::new(&findings).render(Format::Text),
+            "epistem/a.md: error: the file is \"big\" [budget]\n\
+             epistem/b.md: warning: stem 1: expired [stem-expired]\n\
+             1 error, 1 warning\n"
+        );
+        assert_eq!(
+            Report::new(&[]).render(Format::Text),
+            "0 errors, 0 warnings\n"
+        );
+    }
+
+    #[test]
+    fn json_is_one_object_with_the_findings_and_the_counts() {
+        let findings = findings();
+        assert_eq!(
+            Report::new(&findings).render(Format::Json),
+            "{\"findings\":[\
+             {\"severity\":\"error\",\"check\":\"budget\",\"location\":\"epistem/a.md\",\"message\":\"the file is \\\"big\\\"\"},\
+             {\"severity\":\"warning\",\"check\":\"stem-expired\",\"location\":\"epistem/b.md\",\"message\":\"stem 1: expired\"}\
+             ],\"errors\":1,\"warnings\":1}\n"
+        );
+        assert_eq!(
+            Report::new(&[]).render(Format::Json),
+            "{\"findings\":[],\"errors\":0,\"warnings\":0}\n"
+        );
+    }
+
+    #[test]
+    fn warnings_fail_only_a_strict_run() {
+        let findings = findings();
+        let warning_only = &findings[1..];
+        assert!(Report::new(&findings).fails(false));
+        assert!(!Report::new(warning_only).fails(false));
+        assert!(Report::new(warning_only).fails(true));
+        assert!(!Report::new(&[]).fails(true));
+    }
+
+    #[test]
+    fn only_a_true_stop_hook_active_field_counts() {
+        assert!(stop_hook_active(
+            "{\"hook_event_name\":\"Stop\",\"stop_hook_active\":true}"
+        ));
+        for input in [
+            "{\"hook_event_name\":\"Stop\",\"stop_hook_active\":false}",
+            "{\"hook_event_name\":\"PostToolUse\"}",
+            "{\"stop_hook_active\":\"true\"}",
+            "[true]",
+            "not json",
+            "",
+        ] {
+            assert!(!stop_hook_active(input), "{input}");
+        }
+    }
+}

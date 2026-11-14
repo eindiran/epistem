@@ -1,4 +1,5 @@
-//! Calendar dates for the `observed` and `expires` fields of a stem.
+//! Calendar dates for the `observed` and `expires` fields of a stem and the `assessed`
+//! field of a record.
 
 use jiff::civil::Date;
 use jiff::{ToSpan, Zoned};

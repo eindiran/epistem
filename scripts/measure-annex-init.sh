@@ -153,12 +153,6 @@ triggers() {
     printf 'store without artifacts, after epistem check: annex.uuid %s\n' "$(annex_uuid)"
 }
 
-# The first line that the last `epistem check` printed on standard error, which is
-# epistem's own message. The lines after it are git-annex's report of the same failure.
-first_error_line() {
-    sed -n 1p "$work/check.err" | mask
-}
-
 switches() {
     local code
     make_store with artifact
@@ -167,14 +161,14 @@ switches() {
     touch .noannex
     code=$(check_code)
     printf '.noannex: epistem check exit %s; annex.uuid %s\n' "$code" "$(annex_uuid)"
-    first_error_line
+    mask < "$work/check.err"
 
     enter_clone with pre-init-clone
     git config annex.pre-init-command false
     code=$(check_code)
     printf 'annex.pre-init-command=false: epistem check exit %s; annex.uuid %s\n' \
         "$code" "$(annex_uuid)"
-    first_error_line
+    mask < "$work/check.err"
 }
 
 # The number of repositories described on the origin's git-annex branch.

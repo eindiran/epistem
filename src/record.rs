@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Component, Path};
 
+use jiff::civil::Date;
+
 use crate::date;
 use crate::provenance::{FieldKind, Provenance, field_kind};
 use crate::store::{ARTIFACTS_DIR, STORE_DIR};
@@ -16,7 +18,7 @@ use crate::store::{ARTIFACTS_DIR, STORE_DIR};
 /// The line that opens and closes the front matter.
 pub(crate) const FENCE: &str = "+++";
 
-const RECORD_FIELDS: [&str; 5] = ["id", "topic", "confidence", "recheck", "stem"];
+const RECORD_FIELDS: [&str; 6] = ["id", "topic", "confidence", "assessed", "recheck", "stem"];
 
 /// The writer's judgment of how sure the claim is true today.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -99,6 +101,9 @@ pub(crate) struct Record {
     pub(crate) id: String,
     pub(crate) topic: String,
     pub(crate) confidence: Option<Confidence>,
+    /// The day the writer last judged `confidence` against the stems. The field is
+    /// optional. `None` also when it is present and not a date, which has an [`Issue`].
+    pub(crate) assessed: Option<Date>,
     pub(crate) recheck: String,
     pub(crate) stems: Vec<Stem>,
     /// The Markdown after the front matter, trimmed.
@@ -188,6 +193,14 @@ pub(crate) fn parse(text: &str, file_id: &str) -> Result<Parsed, String> {
         ));
     }
 
+    let assessed = table.get("assessed").and_then(|value| {
+        let date = date_value(value).map(|(date, _)| date);
+        if date.is_none() {
+            record_issue(not_a_date("assessed"));
+        }
+        date
+    });
+
     let recheck = record_text(&table, "recheck", &mut record_issue);
 
     let body = body.trim().to_owned();
@@ -227,6 +240,7 @@ pub(crate) fn parse(text: &str, file_id: &str) -> Result<Parsed, String> {
             id,
             topic,
             confidence,
+            assessed,
             recheck,
             stems,
             body,
@@ -373,6 +387,23 @@ fn parse_stem(number: usize, table: &toml::Table, issues: &mut Vec<Issue>) -> St
     Stem { provenance, fields }
 }
 
+/// A date field's value and its `YYYY-MM-DD` text. A TOML local date is accepted as well
+/// as a string, since a writer who knows TOML may leave the quotes off.
+fn date_value(value: &toml::Value) -> Option<(Date, String)> {
+    let text = match value {
+        toml::Value::String(text) => text.clone(),
+        toml::Value::Datetime(datetime) if datetime.time.is_none() && datetime.offset.is_none() => {
+            datetime.to_string()
+        }
+        _ => return None,
+    };
+    Some((date::parse(&text)?, text))
+}
+
+fn not_a_date(name: &str) -> String {
+    format!("`{name}` must be a date in YYYY-MM-DD form")
+}
+
 /// Validates one stem field against its kind.
 fn convert(kind: FieldKind, name: &str, value: &toml::Value) -> Result<Value, String> {
     match kind {
@@ -380,23 +411,10 @@ fn convert(kind: FieldKind, name: &str, value: &toml::Value) -> Result<Value, St
             toml::Value::Integer(count) if *count >= 1 => Ok(Value::Count(*count)),
             _ => Err(format!("`{name}` must be an integer of at least 1")),
         },
-        FieldKind::Date => {
-            // A TOML local date is accepted as well as a string, since a writer who knows
-            // TOML may leave the quotes off.
-            let text = match value {
-                toml::Value::String(text) => text.clone(),
-                toml::Value::Datetime(datetime)
-                    if datetime.time.is_none() && datetime.offset.is_none() =>
-                {
-                    datetime.to_string()
-                }
-                _ => String::new(),
-            };
-            match date::parse(&text) {
-                Some(_) => Ok(Value::Text(text)),
-                None => Err(format!("`{name}` must be a date in YYYY-MM-DD form")),
-            }
-        }
+        FieldKind::Date => match date_value(value) {
+            Some((_, text)) => Ok(Value::Text(text)),
+            None => Err(not_a_date(name)),
+        },
         FieldKind::Text | FieldKind::Sha256 | FieldKind::RepoPath | FieldKind::ArtifactPath => {
             let toml::Value::String(text) = value else {
                 return Err(format!("`{name}` must be a string"));
@@ -810,6 +828,38 @@ Confidence is medium: one board and one run.
                 "the body is empty: its first paragraph states the claim",
             ]
         );
+    }
+
+    #[test]
+    fn assessed_is_optional_and_a_date_in_a_string_or_bare() {
+        let without = parse(&record_with_stems(""), "r").unwrap();
+        assert_eq!(without.issues, []);
+        assert_eq!(without.record.assessed, None);
+
+        let with = |assessed: &str| {
+            record_with_stems("").replace("recheck = ", &format!("{assessed}\nrecheck = "))
+        };
+        let quoted = parse(&with("assessed = \"2026-11-02\""), "r").unwrap();
+        assert_eq!(quoted.issues, []);
+        assert_eq!(quoted.record.assessed, date::parse("2026-11-02"));
+        let bare = parse(&with("assessed = 2026-11-02"), "r").unwrap();
+        assert_eq!(bare.issues, []);
+        assert_eq!(bare.record.assessed, date::parse("2026-11-02"));
+
+        for invalid in [
+            "assessed = \"yesterday\"",
+            "assessed = \"\"",
+            "assessed = 20261102",
+            "assessed = 2026-11-02T10:00:00",
+        ] {
+            let parsed = parse(&with(invalid), "r").unwrap();
+            assert_eq!(parsed.record.assessed, None, "{invalid}");
+            assert_eq!(
+                messages(&with(invalid), "r"),
+                ["`assessed` must be a date in YYYY-MM-DD form"],
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

@@ -17,16 +17,15 @@ clap = { version = "4.6.7", features = ["derive"] }
 jiff = "0.2.43"
 # Secret patterns in `epistem check`.
 regex = "1.13.1"
-# git-annex `--json` output.
+# git-annex `--json` output, `epistem check --format json`, and agent hook input.
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # `sha256` fields of `source` stems.
 sha2 = "0.11.1"
+# The directory that `epistem check --staged` exports the index to. Also used by tests.
+tempfile = "3.27.0"
 thiserror = "2.0.21"
 toml = "1.2.1"
-
-[dev-dependencies]
-tempfile = "3.27.0"
 
 [lints.rust]
 unsafe_code = "deny"

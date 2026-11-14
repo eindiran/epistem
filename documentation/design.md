@@ -7,7 +7,8 @@ sure the writer is, so that a later agent can tell what to rely on and how to re
 it.
 
 Implemented as `epistem` 0.1.0 in this repository. `README.md` covers installation and
-use. Each item is marked:
+use, and `documentation/hooks.md` covers running the check from hooks and CI. Each item
+is marked:
 
 - `Decided`: settled
 - `Proposed`: a default that has not been reviewed. It is built as written here
@@ -127,11 +128,13 @@ The part number and values in the example are invented.
 | `id` | Slug, equal to the file name without `.md`: lowercase letters and digits in groups joined by single hyphens | Proposed |
 | `topic` | What the record is about, in one line. It is the record's line in the index | Proposed |
 | `confidence` | See [Confidence](#confidence) | Decided |
+| `assessed` | Optional. The day the writer last judged `confidence` against the stems, as `YYYY-MM-DD`. See [Confidence](#confidence) | Proposed. That it is optional is Decided |
 | `recheck` | A command or procedure that would confirm or refute the claim | Proposed |
 | `[[stem]]` | Zero or more stems | Decided |
 
 `id`, `topic`, `confidence`, and `recheck` are required and may not be empty. The body
-is required. A field name that is not in this table is an error. `Proposed`.
+is required. `assessed` may be left out. A field name that is not in this table is an
+error. `Proposed`.
 
 TOML is used because the `toml` crate is maintained and strict. One file per record keeps
 concurrent writers on different branches from conflicting unless they edit the same
@@ -189,6 +192,7 @@ Field values. `Proposed`.
 | Field | Value |
 | --- | --- |
 | `observed`, `expires` | A date as `YYYY-MM-DD`, in a string or as a bare TOML date. A stem is valid through its `expires` date. `expires` may not be before the stem's `observed`. `epistem check` rejects an `observed` more than one day after today |
+| `assessed`, on the record | When present, a date in the same form. `epistem check` rejects one more than one day after today, and one that is before the `observed` of a stem |
 | `samples` | An integer of at least 1 |
 | `sha256` | 64 hexadecimal characters, in either case |
 | `path` | Relative to the repository root, with no `..` component, and not inside the store directory |
@@ -217,13 +221,27 @@ promoted. `Decided`.
 | Described to the writer as "how sure you are that the claim is true today" | Proposed |
 | No rule ties the value to the provenances of the stems | Proposed |
 | The body states the reason for the value, at every level | Proposed |
-| `epistem check` warns when a record's stems change and its `confidence` does not. The stems are compared with the record at `--base`, by default `HEAD`. Reordering stems is not a change | Proposed |
+| `assessed` is optional | Decided |
+| `assessed` is the day the writer last judged the value against the stems. `epistem new` does not write it | Proposed |
+| `epistem check` fails a record that has `assessed` when it is before the `observed` of one of its stems. A stem dated after today is left out of this, since it is an error of its own | Proposed |
+| A record whose stems differ from the record at `--base`, by default `HEAD`, while `confidence` and `assessed` are both as they were is an error in `epistem check` | Decided |
+| Adding `assessed` to a record that had none is a change. Reordering stems is not. A record that is not in the base has nothing to compare with | Proposed |
 | `epistem new` writes no default value. `confidence` stays empty, and fails the check, until the writer sets it | Proposed |
 
 The first three match the wording the eval used, which produced labels that tracked the
 evidence on both models tested. Requiring a reason only below `high` would make `high`
-the cheapest value to write. The warning exists because agents that rewrote a stale
-record in the eval left its `confidence` untouched in 9 of 9 cases.
+the cheapest value to write. The comparison with the base exists because agents that
+rewrote a stale record in the eval left its `confidence` untouched in 9 of 9 cases. It
+is an error because a warning does not stop a commit and is not given to an agent by a
+hook, which left the rule that confidence follows the evidence advisory.
+
+A recheck that confirms a record replaces its stems and leaves the value as it is.
+`assessed` is how the writer says that the value was judged again: adding the field, or
+setting it to a new day, clears the error. A record that never needed that has no
+reason to carry the field, so it is optional. For a record that has it,
+`confidence-outdated` needs no comparison with another revision, so it also works where
+there is no base to compare with. A `source` or `record` stem has no `observed`, so for
+those only the comparison with the base applies.
 
 A measurement states its uncertainty in the stem (`uncertainty`, `samples`,
 `instrument`). `confidence` does not replace that.
@@ -365,15 +383,45 @@ Claude Code does not load a bare `AGENTS.md` in every layout. A `CLAUDE.md` cont
 | Command | Does | Status |
 | --- | --- | --- |
 | `epistem check [--base <rev>]` | Lints the store | Decided |
+| `epistem check --staged` | Reads records, `AGENTS.md`, and the files that `source` stems cite from the git index, and compares the index with `--base` | Proposed |
+| `epistem check --strict` | A warning fails the run | Proposed |
+| `epistem check --format text\|json` | `json` prints one object with `findings`, `errors`, and `warnings`. Each finding has `severity`, `check`, `location`, and `message` | Proposed |
+| `epistem check --agent-hook` | For agent harness hooks. A failing run prints on standard error and exits with 2, and a passing run prints nothing | Proposed |
+| `epistem hook install`, `epistem hook remove` | Adds a marked block that runs `epistem check --staged` to the git pre-commit hook, or removes it | Proposed |
 | `epistem artifact add <file> [--record <id>]` | Annexes a file under `.artifacts/<id>/` and prints its path and key as the `artifact` and `key` lines of a stem. `--record` is not needed for a file already at that path | Decided |
 | `epistem artifact get <path>` | Fetches an artifact's content from a remote and prints the file's absolute path | Decided |
 | `epistem index` | Regenerates the `AGENTS.md` block | Proposed |
 | `epistem init` | Creates the directory, initializes git-annex, sets `annex.dotfiles`, writes the `AGENTS.md` block | Proposed |
 | `epistem new <id> --topic <text> [--confidence <value>] [--recheck <text>] [--stem <provenance>]...` | Creates a record with the required fields for its stems, left empty for the writer | Proposed |
-| `epistem show <id>`, `epistem list` | Prints records with their computed state. `list` is in record id order | Proposed |
+| `epistem show <id>`, `epistem list [--state <state>]` | Prints records with their computed state. `list` is in record id order. `--state` limits it to one state and prints nothing when no record is in it | Proposed |
 
 Exit codes: 0 on success, 1 when `epistem check` found an error, 2 when a command could
-not be carried out. A warning does not change the exit code. `Proposed`.
+not be carried out. A warning does not change the exit code unless `--strict` is given.
+`Proposed`.
+
+How `epistem check` behaves where hooks run it. `Proposed`.
+
+- A commit records the git index. `--staged` checks that, so an unstaged fix does not
+  hide a broken record that is staged, and an untracked draft does not fail a commit it
+  is not part of. The files are exported from the index to a temporary directory and
+  read there. Only the records, `AGENTS.md`, and the cited files are exported. The
+  artifact checks still ask git and git-annex about the repository.
+- A repository has no store when it has no `epistem/` directory and no epistem block in
+  `AGENTS.md`. `epistem check` says so and exits with 0, so a hook set up for every
+  repository passes there.
+- `--agent-hook` exits with 2 on a failing run because that is the exit code on which
+  the harnesses looked at give a hook's standard error to the model. It reads the
+  hook's input from standard input, and when that has `stop_hook_active` set to true a
+  failing run exits with 0. The agent was already sent back once, and a store it cannot
+  fix must not hold the session open. A directory that is not in a repository passes
+  silently. A check that could not run is reported the same way as a failing one.
+  Because the agent is held only once, the findings of a run that holds it end with a
+  line telling it to run `epistem check` again after its fix, since correcting a stem
+  raises `confidence-unchanged`.
+- `epistem hook install` writes its block directly after the hook's interpreter line,
+  so an `exit` further down cannot skip it. It refuses a hook file generated by the
+  pre-commit framework, which would overwrite the block, and a file that is not an
+  executable shell script.
 
 Records are ordered by id wherever several are shown: in `list`, in the index, and in
 the findings of `check`. Ordering by file name would put `a.md` after `a-b.md`, because
@@ -393,7 +441,8 @@ Checks made by `epistem check`. The name is printed with each finding.
 | The `AGENTS.md` block differs from what `epistem index` would write | `index-block` | Error | Proposed |
 | The store is over budget | `budget` | Error | Proposed |
 | A stem is past its `expires` date | `stem-expired` | Warning | Proposed |
-| A record's stems changed and its `confidence` did not | `confidence-unchanged` | Warning | Proposed |
+| A record's stems changed and neither its `confidence` nor its `assessed` did | `confidence-unchanged` | Error | Decided |
+| A record has `assessed`, and it is before the `observed` of one of its stems | `confidence-outdated` | Error | Proposed |
 | A record contains something that looks like a secret | `secret` | Error | Proposed |
 | A record file is malformed: no front matter, invalid TOML, a missing or invalid record field, or an empty body | `record-format` | Error | Proposed |
 | A Markdown file is in a subdirectory of the store other than `.artifacts/`. Records are read only from the store directory itself | `record-location` | Error | Proposed |
@@ -410,7 +459,10 @@ Checks made by `epistem check`. The name is printed with each finding.
   shell variable (`$NAME` or `${...}`), or only `x` or only `*`. Only the password part
   is looked at, so `USER:hunter2` is still reported.
 - `stem-field` also covers stem dates that cannot be right: an `expires` before
-  `observed`, and an `observed` more than one day after today.
+  `observed`, and an `observed` more than one day after today. `record-format` covers
+  an `assessed` more than one day after today.
+- When git-annex fails, the error gives the first line it printed on standard error.
+  The lines after it are an exception report of the same failure.
 - `index-block` is not evaluated while a record has no usable `topic`. That record
   already fails `record-format`.
 
@@ -471,6 +523,6 @@ Version 0.1 had to pick an answer for the first four. Each is still open.
 | The directory name, and stores in a monorepo | `epistem/` at the repository root, one store per repository |
 | Default expiry periods per provenance | `epistem new` writes 30 days for `message`, `post`, and `command`. No period is enforced |
 | Whether `epistem check` scans for secrets itself or calls an existing scanner | A built-in scan with a short list of patterns |
-| Distribution: a pre-commit hook built from this repository, prebuilt binaries, or both | Neither. `cargo install` from a checkout, and a `language: system` pre-commit hook |
+| Distribution: a pre-commit hook built from this repository, prebuilt binaries, or both | A pre-commit hook built from this repository with `language: rust`, and `cargo install` from a checkout. No prebuilt binaries |
 | Whether records are marked `linguist-generated` in pull request diffs | Not addressed |
 | The line limit for `output` | Not set |

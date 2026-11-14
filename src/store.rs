@@ -28,6 +28,11 @@ pub(crate) struct Store {
 }
 
 impl Store {
+    /// The store of the repository whose root is `root`.
+    pub(crate) fn at(root: PathBuf) -> Self {
+        Self { root }
+    }
+
     /// Finds the store of the git work tree that contains `dir`.
     pub(crate) fn discover(dir: &Path) -> Result<Self, Error> {
         Ok(Self {

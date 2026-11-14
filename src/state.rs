@@ -27,7 +27,7 @@ use crate::record::Stem;
 use crate::store::RecordFile;
 
 /// What a reader can do with a record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum State {
     /// The file is not a well-formed record. `epistem check` says why.
     Invalid,

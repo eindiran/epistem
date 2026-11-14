@@ -1,0 +1,222 @@
+//! The store as it is in the git index, for `epistem check --staged`.
+//!
+//! A commit records the index, which can differ from the work tree: an edit may be
+//! unstaged, and a new file may be untracked. The files that the check reads are exported
+//! from the index into a temporary directory laid out like the repository, and the check
+//! reads them there. Only those files are exported, so the cost does not grow with the
+//! repository.
+
+use std::fs;
+use std::path::PathBuf;
+
+use tempfile::TempDir;
+
+use crate::error::Error;
+use crate::git::{self, SYMLINK_MODE};
+use crate::store::{AGENTS_FILE, ARTIFACTS_DIR, STORE_DIR, Store};
+
+/// Files of a repository as they are in its index.
+#[derive(Debug)]
+pub(crate) struct Snapshot {
+    /// Removed with everything in it when the snapshot is dropped.
+    dir: TempDir,
+    store: Store,
+    repo_root: PathBuf,
+}
+
+impl Snapshot {
+    /// Exports the staged records and `AGENTS.md` of `repo`. Artifacts are left out:
+    /// their checks ask git and git-annex about the repository itself.
+    pub(crate) fn of_store(repo: &Store) -> Result<Self, Error> {
+        let dir = tempfile::Builder::new()
+            .prefix("epistem-staged-")
+            .tempdir()
+            .map_err(|source| Error::Write {
+                path: std::env::temp_dir(),
+                source,
+            })?;
+        let snapshot = Self {
+            store: Store::at(dir.path().to_path_buf()),
+            dir,
+            repo_root: repo.root().to_path_buf(),
+        };
+        let artifacts = format!("{STORE_DIR}/{ARTIFACTS_DIR}/");
+        let staged = git::tracked(repo.root(), &[STORE_DIR, AGENTS_FILE])?;
+        let paths: Vec<&str> = staged
+            .iter()
+            .map(|file| file.path.as_str())
+            .filter(|path| !path.starts_with(&artifacts))
+            .collect();
+        git::checkout_index(&snapshot.repo_root, snapshot.dir.path(), &paths)?;
+        Ok(snapshot)
+    }
+
+    /// A store rooted at the exported files.
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// Exports more staged files, such as those that `source` stems cite. `paths` are
+    /// relative to the repository root. A path that is not a file in the index is left
+    /// out, so the reader finds it missing.
+    pub(crate) fn add(&self, paths: &[&str]) -> Result<(), Error> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        // A path that names a directory lists the files below it, which are not wanted.
+        let staged: Vec<_> = git::tracked(&self.repo_root, paths)?
+            .into_iter()
+            .filter(|file| paths.contains(&file.path.as_str()))
+            .collect();
+        let found: Vec<&str> = staged.iter().map(|file| file.path.as_str()).collect();
+        git::checkout_index(&self.repo_root, self.dir.path(), &found)?;
+        for file in staged.iter().filter(|file| file.mode == SYMLINK_MODE) {
+            self.retarget(&file.path).map_err(|source| Error::Write {
+                path: self.dir.path().join(&file.path),
+                source,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Points an exported symbolic link at what the staged link refers to in the
+    /// repository. A relative target, such as the one of a locked annexed file, would
+    /// otherwise be looked up from the temporary directory, where it does not exist.
+    #[cfg(unix)]
+    fn retarget(&self, path: &str) -> std::io::Result<()> {
+        let exported = self.dir.path().join(path);
+        let target = fs::read_link(&exported)?;
+        if target.is_relative() {
+            let in_repo = self.repo_root.join(path);
+            let from = in_repo.parent().unwrap_or(&self.repo_root);
+            fs::remove_file(&exported)?;
+            std::os::unix::fs::symlink(from.join(target), &exported)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn retarget(&self, _path: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    fn exported(snapshot: &Snapshot, path: &str) -> bool {
+        snapshot.store().root().join(path).exists()
+    }
+
+    /// A repository with `files` written and those in `staged` added to the index.
+    fn repo(files: &[(&str, &str)], staged: &[&str]) -> (TempDir, Store) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "--quiet"]);
+        for (path, content) in files {
+            let full = root.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, content).unwrap();
+        }
+        for path in staged {
+            git(&["add", "--", path]);
+        }
+        (temp, Store::at(root))
+    }
+
+    #[test]
+    fn only_staged_records_and_the_block_file_are_exported() {
+        let (_temp, store) = repo(
+            &[
+                ("AGENTS.md", "staged block\n"),
+                ("epistem/staged.md", "staged\n"),
+                ("epistem/sub/misplaced.md", "staged\n"),
+                ("epistem/untracked.md", "draft\n"),
+                ("epistem/.artifacts/staged/capture.bin", "bytes\n"),
+                ("src/code.rs", "fn main() {}\n"),
+            ],
+            &[
+                "AGENTS.md",
+                "epistem/staged.md",
+                "epistem/sub/misplaced.md",
+                "epistem/.artifacts/staged/capture.bin",
+                "src/code.rs",
+            ],
+        );
+        // An edit after staging is not part of the commit.
+        fs::write(store.root().join("epistem/staged.md"), "edited\n").unwrap();
+
+        let snapshot = Snapshot::of_store(&store).unwrap();
+        let read = |path: &str| fs::read_to_string(snapshot.store().root().join(path)).unwrap();
+        assert_eq!(read("epistem/staged.md"), "staged\n");
+        assert_eq!(read("AGENTS.md"), "staged block\n");
+        assert!(exported(&snapshot, "epistem/sub/misplaced.md"));
+        for left_out in [
+            "epistem/untracked.md",
+            "epistem/.artifacts/staged/capture.bin",
+            "src/code.rs",
+        ] {
+            assert!(!exported(&snapshot, left_out), "{left_out}");
+        }
+    }
+
+    #[test]
+    fn cited_files_are_added_as_staged_and_a_missing_one_is_left_out() {
+        let (_temp, store) = repo(
+            &[
+                ("src/code.rs", "staged\n"),
+                ("src/deep/other.rs", "other\n"),
+                ("src/untracked.rs", "new\n"),
+            ],
+            &["src/code.rs", "src/deep/other.rs"],
+        );
+        fs::write(store.root().join("src/code.rs"), "edited\n").unwrap();
+
+        let snapshot = Snapshot::of_store(&store).unwrap();
+        // `src/deep` names a directory, and a leading `:(` would be read as pathspec
+        // magic, which git rejects when it does not know the word.
+        snapshot
+            .add(&[
+                "src/code.rs",
+                "src/untracked.rs",
+                "src/absent.rs",
+                "src/deep",
+                ":(nonsense)src/code.rs",
+            ])
+            .unwrap();
+        let root = snapshot.store().root();
+        assert_eq!(
+            fs::read_to_string(root.join("src/code.rs")).unwrap(),
+            "staged\n"
+        );
+        for left_out in ["src/untracked.rs", "src/absent.rs", "src/deep/other.rs"] {
+            assert!(!exported(&snapshot, left_out), "{left_out}");
+        }
+        // Adding a file a second time replaces it.
+        snapshot.add(&["src/code.rs"]).unwrap();
+    }
+
+    #[test]
+    fn the_snapshot_is_removed_when_it_is_dropped() {
+        let (_temp, store) = repo(&[("epistem/r.md", "r\n")], &["epistem/r.md"]);
+        let snapshot = Snapshot::of_store(&store).unwrap();
+        let dir = snapshot.store().root().to_path_buf();
+        assert!(dir.join("epistem/r.md").is_file());
+        drop(snapshot);
+        assert!(!dir.exists());
+    }
+}

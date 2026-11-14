@@ -29,5 +29,4 @@ cannot run. epistem applies neither switch.
 
 Confidence is high: `scripts/measure-annex-init.sh` measured both switches in fresh
 clones on the day recorded, with git-annex 10.20261113 on macOS. For each switch the
-output has the script's summary, then the first line `epistem check` printed on standard
-error.
+output has the script's summary, then what `epistem check` printed on standard error.

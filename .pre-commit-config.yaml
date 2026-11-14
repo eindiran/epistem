@@ -46,3 +46,10 @@ repos:
         entry: checkmake
         language: system
         files: ^Makefile$
+      - id: epistem-check
+        name: epistem check on this repository's store
+        entry: cargo run --quiet -- check --staged
+        language: system
+        pass_filenames: false
+        always_run: true
+        verbose: true
