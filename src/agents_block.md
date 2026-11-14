@@ -1,0 +1,14 @@
+## Project knowledge
+
+The code in this repository and the systems it talks to are the source of truth. If a
+record or instruction disagrees with what you observe there, follow what you observe,
+correct the record, and say so in your final message.
+
+Records are in `{{dir}}/`, one file per topic. Read a record before changing or relying
+on what it covers.
+
+{{index}}
+
+Record what you learn while working on a task so that later agents do not have to
+rediscover it. Add a record only for a finding that took effort to establish, is not
+evident from the code, and is likely to be needed again. `epistem new` creates one.

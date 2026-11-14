@@ -1,0 +1,679 @@
+//! `epistem check`: lints the store.
+//!
+//! Each check is a function from the loaded records to findings. The checks are those in
+//! the table under "CLI" in `documentation/design.md`. An error fails the run and a
+//! warning does not.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::Path;
+
+use jiff::civil::Date;
+
+use crate::annex::{self, Availability};
+use crate::budget::{MAX_INDEX_LINE_CHARS, MAX_RECORD_BYTES, MAX_RECORDS};
+use crate::error::Error;
+use crate::git;
+use crate::index;
+use crate::provenance::Provenance;
+use crate::record::{self, Scope, Stem};
+use crate::secrets;
+use crate::state;
+use crate::store::{AGENTS_FILE, ARTIFACTS_DIR, RecordFile, STORE_DIR, Store};
+
+/// Whether a finding fails the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Severity {
+    Error,
+    Warning,
+}
+
+impl fmt::Display for Severity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+        })
+    }
+}
+
+/// One problem found in the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Finding {
+    pub(crate) severity: Severity,
+    /// A stable name for the check, printed in brackets after the message.
+    pub(crate) check: &'static str,
+    /// The file or directory the finding is about, relative to the repository root.
+    pub(crate) location: String,
+    pub(crate) message: String,
+}
+
+impl Finding {
+    fn error(check: &'static str, location: impl Into<String>, message: String) -> Self {
+        Self {
+            severity: Severity::Error,
+            check,
+            location: location.into(),
+            message,
+        }
+    }
+
+    fn warning(check: &'static str, location: impl Into<String>, message: String) -> Self {
+        Self {
+            severity: Severity::Warning,
+            check,
+            location: location.into(),
+            message,
+        }
+    }
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: {}: {} [{}]",
+            self.location, self.severity, self.message, self.check
+        )
+    }
+}
+
+// Check names.
+pub(crate) const RECORD_FORMAT: &str = "record-format";
+pub(crate) const STEM_FIELD: &str = "stem-field";
+pub(crate) const SOURCE_DRIFT: &str = "source-drift";
+pub(crate) const PREMISE_MISSING: &str = "premise-missing";
+pub(crate) const STEM_EXPIRED: &str = "stem-expired";
+pub(crate) const SECRET: &str = "secret";
+pub(crate) const BUDGET: &str = "budget";
+pub(crate) const INDEX_BLOCK: &str = "index-block";
+pub(crate) const ANNEX_VERSION: &str = "annex-version";
+pub(crate) const ARTIFACT_BLOB: &str = "artifact-blob";
+pub(crate) const ARTIFACT_KEY: &str = "artifact-key";
+pub(crate) const ARTIFACT_COPIES: &str = "artifact-copies";
+pub(crate) const CONFIDENCE_UNCHANGED: &str = "confidence-unchanged";
+
+/// The revision that stems are compared against when `--base` is not given.
+const DEFAULT_BASE: &str = "HEAD";
+
+/// Runs every check on `store`.
+///
+/// `base` is the revision that the confidence check compares stems against. `None` means
+/// `HEAD`, and that check is skipped in a repository with no commits.
+pub(crate) fn run(store: &Store, today: Date, base: Option<&str>) -> Result<Vec<Finding>, Error> {
+    let files = store.load()?;
+    let mut findings = format(&files);
+    findings.extend(sources(store.root(), &files));
+    findings.extend(premises(&files));
+    findings.extend(expiry(&files, today));
+    findings.extend(secret_scan(&files));
+    findings.extend(budget(&files));
+    findings.extend(index_block(&files, &index::read_agents(store)?));
+    findings.extend(artifacts(store.root(), &files)?);
+    findings.extend(confidence(store.root(), &files, base)?);
+    // Stable, so one record's findings stay in the order the checks ran.
+    findings.sort_by(|a, b| a.location.cmp(&b.location));
+    Ok(findings)
+}
+
+/// The stems of every readable record, with the record's file and each stem's label.
+fn stems(files: &[RecordFile]) -> impl Iterator<Item = (&RecordFile, String, &Stem)> {
+    files.iter().flat_map(|file| {
+        file.stems()
+            .iter()
+            .enumerate()
+            .map(move |(index, stem)| (file, stem.label(index), stem))
+    })
+}
+
+/// Malformed records and stems with missing or invalid fields.
+fn format(files: &[RecordFile]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for file in files {
+        match &file.parsed {
+            Err(message) => {
+                findings.push(Finding::error(
+                    RECORD_FORMAT,
+                    file.rel_path(),
+                    message.clone(),
+                ));
+            }
+            Ok(parsed) => findings.extend(parsed.issues.iter().map(|issue| {
+                let check = match issue.scope {
+                    Scope::Record => RECORD_FORMAT,
+                    Scope::Stem => STEM_FIELD,
+                };
+                Finding::error(check, file.rel_path(), issue.message.clone())
+            })),
+        }
+    }
+    findings
+}
+
+/// `source` stems whose quote is gone from the file or whose hash differs.
+fn sources(root: &Path, files: &[RecordFile]) -> Vec<Finding> {
+    stems(files)
+        .filter(|(_, _, stem)| stem.provenance == Some(Provenance::Source))
+        .flat_map(|(file, label, stem)| {
+            state::source_drift(root, stem)
+                .into_iter()
+                .map(move |drift| {
+                    Finding::error(SOURCE_DRIFT, file.rel_path(), format!("{label}: {drift}"))
+                })
+        })
+        .collect()
+}
+
+/// `record` stems that name a record that does not exist.
+fn premises(files: &[RecordFile]) -> Vec<Finding> {
+    let ids: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
+    stems(files)
+        .filter_map(|(file, label, stem)| {
+            let id = state::premise(stem)?;
+            (!ids.contains(id)).then(|| {
+                Finding::error(
+                    PREMISE_MISSING,
+                    file.rel_path(),
+                    format!("{label}: record `{id}` does not exist"),
+                )
+            })
+        })
+        .collect()
+}
+
+/// Stems past their `expires` date.
+fn expiry(files: &[RecordFile], today: Date) -> Vec<Finding> {
+    stems(files)
+        .filter_map(|(file, label, stem)| {
+            let expires = state::expired(stem, today)?;
+            Some(Finding::warning(
+                STEM_EXPIRED,
+                file.rel_path(),
+                format!("{label}: expired on {expires}"),
+            ))
+        })
+        .collect()
+}
+
+/// Text that looks like a credential, anywhere in a record file.
+fn secret_scan(files: &[RecordFile]) -> Vec<Finding> {
+    files
+        .iter()
+        .flat_map(|file| {
+            secrets::scan(&file.text).into_iter().map(|hit| {
+                Finding::error(
+                    SECRET,
+                    file.rel_path(),
+                    format!("line {} looks like a secret ({})", hit.line, hit.kind),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The limits in [`crate::budget`].
+fn budget(files: &[RecordFile]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    if files.len() > MAX_RECORDS {
+        findings.push(Finding::error(
+            BUDGET,
+            STORE_DIR,
+            format!(
+                "the store has {} records, over the limit of {MAX_RECORDS}: merge or delete records",
+                files.len()
+            ),
+        ));
+    }
+    for file in files {
+        if file.size_bytes > MAX_RECORD_BYTES {
+            findings.push(Finding::error(
+                BUDGET,
+                file.rel_path(),
+                format!(
+                    "the file is {} bytes, over the limit of {MAX_RECORD_BYTES}",
+                    file.size_bytes
+                ),
+            ));
+        }
+        let Some(record) = file.record() else {
+            continue;
+        };
+        let line_chars = index::line(&file.file_id, &record.topic).chars().count();
+        if line_chars > MAX_INDEX_LINE_CHARS {
+            findings.push(Finding::error(
+                BUDGET,
+                file.rel_path(),
+                format!(
+                    "its index line is {line_chars} characters, over the limit of {MAX_INDEX_LINE_CHARS}: shorten `topic`"
+                ),
+            ));
+        }
+    }
+    findings
+}
+
+/// The block in `AGENTS.md` against what `epistem index` would write.
+fn index_block(files: &[RecordFile], agents: &str) -> Vec<Finding> {
+    // A record without a usable topic already has a finding, and no index can be
+    // generated to compare against until it is fixed.
+    let Ok(lines) = index::lines(files) else {
+        return Vec::new();
+    };
+    let message = match index::is_current(agents, &index::render(&lines)) {
+        Ok(true) => return Vec::new(),
+        Ok(false) => match index::current(agents) {
+            Ok(None) => "there is no epistem block: run `epistem index`".to_owned(),
+            _ => "the epistem block is out of date: run `epistem index`".to_owned(),
+        },
+        Err(message) => message,
+    };
+    vec![Finding::error(INDEX_BLOCK, AGENTS_FILE, message)]
+}
+
+/// A stem's citation of an artifact.
+struct Citation<'a> {
+    file: &'a RecordFile,
+    label: String,
+    /// The artifact's path relative to the repository root.
+    path: String,
+    key: &'a str,
+}
+
+fn citations(files: &[RecordFile]) -> Vec<Citation<'_>> {
+    stems(files)
+        .filter_map(|(file, label, stem)| {
+            let path = format!("{STORE_DIR}/{}", stem.text("artifact")?);
+            Some(Citation {
+                file,
+                label,
+                path,
+                key: stem.text("key")?,
+            })
+        })
+        .collect()
+}
+
+/// The git-annex version, files under `.artifacts/` that are not annexed, cited keys
+/// that do not match, and artifacts with no known copy.
+fn artifacts(root: &Path, files: &[RecordFile]) -> Result<Vec<Finding>, Error> {
+    let artifacts_dir = format!("{STORE_DIR}/{ARTIFACTS_DIR}");
+    let tracked = git::tracked(root, &artifacts_dir)?;
+    let cited = citations(files);
+    match annex::probe(root)? {
+        Availability::Usable => {}
+        // An old git-annex is not run on the repository, so the artifact checks are
+        // skipped along with it.
+        Availability::TooOld(found) => {
+            let message = format!(
+                "git-annex {found} is older than the minimum {}: upgrade it",
+                annex::MIN_VERSION
+            );
+            return Ok(vec![Finding::error(ANNEX_VERSION, STORE_DIR, message)]);
+        }
+        // A store without artifacts can be checked without git-annex.
+        Availability::Missing(_) if tracked.is_empty() && cited.is_empty() => {
+            return Ok(Vec::new());
+        }
+        Availability::Missing(reason) => {
+            let message =
+                format!("git-annex is not available, so artifacts cannot be checked: {reason}");
+            return Ok(vec![Finding::error(ANNEX_VERSION, STORE_DIR, message)]);
+        }
+    }
+
+    let has_links = tracked.iter().any(|file| file.mode == git::SYMLINK_MODE);
+    let located = if has_links {
+        annex::whereis(root, &artifacts_dir)?
+    } else {
+        Vec::new()
+    };
+    let located: BTreeMap<&str, &annex::Located> = located
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+
+    let mut findings = Vec::new();
+    for file in &tracked {
+        let message = if file.mode != git::SYMLINK_MODE {
+            "tracked as an ordinary file and not a locked annexed file: remove it from git and add it with `epistem artifact add`"
+        } else if !located.contains_key(file.path.as_str()) {
+            "a symbolic link that git-annex does not know: add artifacts with `epistem artifact add`"
+        } else {
+            continue;
+        };
+        findings.push(Finding::error(
+            ARTIFACT_BLOB,
+            &file.path,
+            message.to_owned(),
+        ));
+    }
+    for (path, file) in &located {
+        if file.copies == 0 {
+            findings.push(Finding::warning(
+                ARTIFACT_COPIES,
+                *path,
+                "no repository is known to hold its content".to_owned(),
+            ));
+        }
+    }
+    let tracked_paths: BTreeSet<&str> = tracked.iter().map(|file| file.path.as_str()).collect();
+    for Citation {
+        file,
+        label,
+        path,
+        key,
+    } in &cited
+    {
+        let message = match located.get(path.as_str()) {
+            Some(found) if found.key == *key => continue,
+            Some(found) => {
+                format!(
+                    "{label}: cites key `{key}` but `{path}` has key `{}`",
+                    found.key
+                )
+            }
+            None if tracked_paths.contains(path.as_str()) => {
+                format!("{label}: `{path}` is not an annexed file, so its key cannot match")
+            }
+            None => format!(
+                "{label}: `{path}` is not in the store: add the file with `epistem artifact add`"
+            ),
+        };
+        findings.push(Finding::error(ARTIFACT_KEY, file.rel_path(), message));
+    }
+    Ok(findings)
+}
+
+/// Whether two lists of stems hold different evidence. Order is not evidence.
+fn stems_differ(before: &[Stem], after: &[Stem]) -> bool {
+    fn sorted(stems: &[Stem]) -> Vec<&Stem> {
+        let mut stems: Vec<&Stem> = stems.iter().collect();
+        stems.sort();
+        stems
+    }
+    sorted(before) != sorted(after)
+}
+
+/// Records whose stems differ from `base` while their `confidence` is the same.
+fn confidence(
+    root: &Path,
+    files: &[RecordFile],
+    base: Option<&str>,
+) -> Result<Vec<Finding>, Error> {
+    let rev = base.unwrap_or(DEFAULT_BASE);
+    if !git::is_commit(root, rev)? {
+        return match base {
+            Some(_) => Err(Error::Invalid(format!("`{rev}` does not name a commit"))),
+            // A repository with no commits has nothing to compare against.
+            None => Ok(Vec::new()),
+        };
+    }
+    let changed: BTreeSet<String> = git::changed_since(root, rev, STORE_DIR)?
+        .into_iter()
+        .collect();
+    let mut findings = Vec::new();
+    for file in files {
+        let path = file.rel_path();
+        let Some(now) = file.record() else { continue };
+        if !changed.contains(&path) {
+            continue;
+        }
+        let Some(before_text) = git::file_at(root, rev, &path)? else {
+            continue;
+        };
+        let Ok(before) = record::parse(&before_text, &file.file_id) else {
+            continue;
+        };
+        if let Some(confidence) = now.confidence
+            && before.record.confidence == Some(confidence)
+            && stems_differ(&before.record.stems, &now.stems)
+        {
+            findings.push(Finding::warning(
+                CONFIDENCE_UNCHANGED,
+                path,
+                format!(
+                    "its stems changed since {rev} and `confidence` is still `{confidence}`: confirm the value or update it"
+                ),
+            ));
+        }
+    }
+    Ok(findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TODAY: Date = Date::constant(2026, 11, 14);
+
+    fn record(id: &str, topic: &str, stems: &str, body: &str) -> RecordFile {
+        let text = format!(
+            "+++\nid = \"{id}\"\ntopic = \"{topic}\"\nconfidence = \"low\"\nrecheck = \"c\"\n{stems}+++\n\n{body}\n"
+        );
+        RecordFile::from_bytes(id.to_owned(), text.as_bytes())
+    }
+
+    fn plain(id: &str) -> RecordFile {
+        record(id, "a topic", "", "A claim.")
+    }
+
+    fn summary(findings: &[Finding]) -> Vec<String> {
+        findings.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn findings_print_location_severity_message_and_check() {
+        let finding = Finding::warning(STEM_EXPIRED, "epistem/r.md", "stem 1: expired".to_owned());
+        assert_eq!(
+            finding.to_string(),
+            "epistem/r.md: warning: stem 1: expired [stem-expired]"
+        );
+    }
+
+    #[test]
+    fn malformed_records_and_stem_fields_are_separate_checks() {
+        let files = [
+            RecordFile::from_bytes("broken".to_owned(), b"# no front matter\n"),
+            record(
+                "r",
+                "",
+                "[[stem]]\nprovenance = \"post\"\nurl = \"https://example.com/1\"\nquote = \"q\"\nobserved = \"2026-11-01\"\n",
+                "A claim.",
+            ),
+        ];
+        assert_eq!(
+            summary(&format(&files)),
+            [
+                "epistem/broken.md: error: the file does not start with a `+++` front matter line [record-format]",
+                "epistem/r.md: error: `topic` is empty [record-format]",
+                "epistem/r.md: error: stem 1 (post): missing required field `expires` [stem-field]",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_source_quote_that_left_its_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("limits.py"), "MAX_BATCH = 50\n").unwrap();
+        let stem = |quote: &str| {
+            format!(
+                "[[stem]]\nprovenance = \"source\"\npath = \"limits.py\"\nquote = \"{quote}\"\n"
+            )
+        };
+        let files = [
+            record("current", "t", &stem("MAX_BATCH = 50"), "A claim."),
+            record("stale", "t", &stem("MAX_BATCH = 100"), "A claim."),
+        ];
+        assert_eq!(
+            summary(&sources(dir.path(), &files)),
+            [
+                "epistem/stale.md: error: stem 1 (source): the quote is not in `limits.py` [source-drift]"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_premise_that_does_not_exist_is_an_error() {
+        let stem = |id: &str| format!("[[stem]]\nprovenance = \"record\"\nid = \"{id}\"\n");
+        let files = [
+            plain("base"),
+            record("sound", "t", &stem("base"), "A claim."),
+            record("dangling", "t", &stem("removed"), "A claim."),
+        ];
+        assert_eq!(
+            summary(&premises(&files)),
+            [
+                "epistem/dangling.md: error: stem 1 (record): record `removed` does not exist [premise-missing]"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_expired_stem_is_a_warning() {
+        let stem = |expires: &str| {
+            format!("[[stem]]\nprovenance = \"record\"\nid = \"x\"\nexpires = \"{expires}\"\n")
+        };
+        let files = [
+            record("past", "t", &stem("2026-11-13"), "A claim."),
+            record("future", "t", &stem("2026-12-01"), "A claim."),
+        ];
+        let findings = expiry(&files, TODAY);
+        assert_eq!(
+            summary(&findings),
+            ["epistem/past.md: warning: stem 1 (record): expired on 2026-11-13 [stem-expired]"]
+        );
+    }
+
+    #[test]
+    fn a_secret_in_the_body_or_a_stem_is_an_error_that_does_not_echo_it() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let files = [record(
+            "r",
+            "t",
+            "",
+            &format!("The deploy token is {token}."),
+        )];
+        let findings = secret_scan(&files);
+        assert_eq!(
+            summary(&findings),
+            ["epistem/r.md: error: line 8 looks like a secret (GitHub token) [secret]"]
+        );
+        assert!(!findings[0].message.contains(&token));
+    }
+
+    #[test]
+    fn the_record_count_limit_is_enforced() {
+        let at_limit: Vec<RecordFile> = (0..MAX_RECORDS).map(|n| plain(&format!("r{n}"))).collect();
+        assert_eq!(budget(&at_limit), []);
+        let over: Vec<RecordFile> = (0..=MAX_RECORDS).map(|n| plain(&format!("r{n}"))).collect();
+        assert_eq!(
+            summary(&budget(&over)),
+            [
+                "epistem: error: the store has 41 records, over the limit of 40: merge or delete records [budget]"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_record_size_limit_is_enforced() {
+        let header_bytes = plain("r").size_bytes - "A claim.".len();
+        let fits = record(
+            "r",
+            "a topic",
+            "",
+            &"x".repeat(MAX_RECORD_BYTES - header_bytes),
+        );
+        assert_eq!(fits.size_bytes, MAX_RECORD_BYTES);
+        assert_eq!(budget(&[fits]), []);
+        let over = record(
+            "r",
+            "a topic",
+            "",
+            &"x".repeat(MAX_RECORD_BYTES - header_bytes + 1),
+        );
+        assert_eq!(
+            summary(&budget(&[over])),
+            ["epistem/r.md: error: the file is 4097 bytes, over the limit of 4096 [budget]"]
+        );
+    }
+
+    #[test]
+    fn the_index_line_limit_counts_characters_of_the_whole_line() {
+        let fixed = index::line("r", "").chars().count();
+        // Two-byte characters, so a byte count would be over the limit.
+        let fits = record(
+            "r",
+            &"\u{e9}".repeat(MAX_INDEX_LINE_CHARS - fixed),
+            "",
+            "A claim.",
+        );
+        assert_eq!(budget(&[fits]), []);
+        let over = record(
+            "r",
+            &"\u{e9}".repeat(MAX_INDEX_LINE_CHARS - fixed + 1),
+            "",
+            "A claim.",
+        );
+        assert_eq!(
+            summary(&budget(&[over])),
+            [
+                "epistem/r.md: error: its index line is 101 characters, over the limit of 100: shorten `topic` [budget]"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_block_has_to_match_the_records() {
+        let files = [plain("r")];
+        let block = index::render(&index::lines(&files).unwrap());
+        assert_eq!(index_block(&files, &format!("# Agents\n\n{block}\n")), []);
+
+        let stale = index::render(&[]);
+        assert_eq!(
+            summary(&index_block(&files, &format!("{stale}\n"))),
+            [
+                "AGENTS.md: error: the epistem block is out of date: run `epistem index` [index-block]"
+            ]
+        );
+        assert_eq!(
+            summary(&index_block(&files, "# Agents\n")),
+            ["AGENTS.md: error: there is no epistem block: run `epistem index` [index-block]"]
+        );
+        let unclosed = format!("{}\n", index::BEGIN);
+        assert_eq!(
+            summary(&index_block(&files, &unclosed)),
+            [
+                "AGENTS.md: error: AGENTS.md has `<!-- epistem:begin -->` without `<!-- epistem:end -->` [index-block]"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_block_is_not_compared_while_a_record_has_no_topic() {
+        let files = [RecordFile::from_bytes(
+            "broken".to_owned(),
+            b"# no front matter\n",
+        )];
+        assert_eq!(index_block(&files, ""), []);
+    }
+
+    #[test]
+    fn reordering_stems_is_not_a_change_and_editing_one_is() {
+        let stems = |text: &str| {
+            record("r", "t", text, "A claim.")
+                .record()
+                .unwrap()
+                .stems
+                .clone()
+        };
+        let a = "[[stem]]\nprovenance = \"record\"\nid = \"a\"\n";
+        let b = "[[stem]]\nprovenance = \"record\"\nid = \"b\"\n";
+        assert!(!stems_differ(
+            &stems(&format!("{a}{b}")),
+            &stems(&format!("{b}{a}"))
+        ));
+        assert!(stems_differ(&stems(a), &stems(b)));
+        assert!(stems_differ(&stems(a), &stems(&format!("{a}{b}"))));
+        assert!(stems_differ(&stems(a), &stems("")));
+    }
+}

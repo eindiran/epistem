@@ -1,0 +1,196 @@
+//! `epistem new`: writes a record file with the required fields for its stems.
+//!
+//! Fields the writer has to supply are left empty, and `epistem check` reports each one
+//! until it is filled in. `confidence` is never given a default, because it is the
+//! writer's judgment.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+
+use jiff::civil::Date;
+
+use crate::date;
+use crate::error::Error;
+use crate::provenance::{DEFAULT_EXPIRY_DAYS, FieldKind, Provenance, field_kind};
+use crate::record::{Confidence, FENCE, is_slug};
+use crate::store::{Store, record_rel_path};
+
+/// What `epistem new` was asked to create.
+#[derive(Debug)]
+pub(crate) struct Draft<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) topic: &'a str,
+    pub(crate) confidence: Option<Confidence>,
+    pub(crate) recheck: Option<&'a str>,
+    pub(crate) stems: &'a [Provenance],
+}
+
+/// A TOML string literal holding `text`.
+pub(crate) fn toml_string(text: &str) -> String {
+    toml::Value::String(text.to_owned()).to_string()
+}
+
+/// The text of a new record file for `draft`, with `observed` dates set to `today`.
+fn template(draft: &Draft, today: Date) -> String {
+    let mut lines = vec![
+        FENCE.to_owned(),
+        format!("id = {}", toml_string(draft.id)),
+        format!("topic = {}", toml_string(draft.topic)),
+        format!(
+            "confidence = {}",
+            toml_string(draft.confidence.map_or("", Confidence::name))
+        ),
+        format!(
+            "recheck = {}",
+            toml_string(draft.recheck.unwrap_or_default())
+        ),
+    ];
+    for provenance in draft.stems {
+        lines.push(String::new());
+        lines.push("[[stem]]".to_owned());
+        lines.push(format!("provenance = \"{provenance}\""));
+        for field in provenance.required() {
+            lines.push(format!("{field} = {}", placeholder(field, today)));
+        }
+        if *provenance == Provenance::Source {
+            lines.push("quote = \"\"".to_owned());
+            lines.push(
+                "# For a file that cannot be quoted, replace quote with sha256 = \"<hex digest>\"."
+                    .to_owned(),
+            );
+        }
+    }
+    lines.push(FENCE.to_owned());
+    lines.join("\n") + "\n"
+}
+
+/// The value `epistem new` writes for a stem field. Dates are filled in, and everything
+/// else is a value that fails `epistem check` until the writer replaces it.
+fn placeholder(field: &str, today: Date) -> String {
+    match field_kind(field) {
+        Some(FieldKind::Date) => {
+            let date = if field == "expires" {
+                date::days_after(today, DEFAULT_EXPIRY_DAYS).unwrap_or(today)
+            } else {
+                today
+            };
+            format!("\"{date}\"")
+        }
+        Some(FieldKind::Count) => "0".to_owned(),
+        _ => "\"\"".to_owned(),
+    }
+}
+
+/// Creates the record file for `draft` and returns its path relative to the repository
+/// root. Fails when the id is not a slug, the topic is unusable, or the record exists.
+pub(crate) fn create(store: &Store, draft: &Draft, today: Date) -> Result<String, Error> {
+    if !is_slug(draft.id) {
+        return Err(Error::Invalid(format!(
+            "`{}` is not a valid record id: use lowercase letters and digits joined by single hyphens",
+            draft.id
+        )));
+    }
+    if draft.topic.trim().is_empty() || draft.topic.contains('\n') {
+        return Err(Error::Invalid(
+            "the topic has to be one line that is not empty".to_owned(),
+        ));
+    }
+    let rel_path = record_rel_path(draft.id);
+    let dir = store.dir();
+    fs::create_dir_all(&dir).map_err(|source| Error::Write { path: dir, source })?;
+    let path = store.record_path(draft.id);
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(Error::Invalid(format!("{rel_path} already exists")));
+        }
+        Err(source) => return Err(Error::Write { path, source }),
+    };
+    file.write_all(template(draft, today).as_bytes())
+        .map_err(|source| Error::Write { path, source })?;
+    Ok(rel_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::{self, Value};
+
+    const TODAY: Date = Date::constant(2026, 11, 14);
+
+    fn draft(stems: &[Provenance]) -> Draft<'_> {
+        Draft {
+            id: "r",
+            topic: "a topic",
+            confidence: None,
+            recheck: None,
+            stems,
+        }
+    }
+
+    #[test]
+    fn a_new_record_fails_check_only_on_what_the_writer_has_to_supply() {
+        let text = template(&draft(&[Provenance::Command]), TODAY);
+        let parsed = record::parse(&text, "r").unwrap();
+        let messages: Vec<&str> = parsed
+            .issues
+            .iter()
+            .map(|issue| issue.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "`confidence` is empty",
+                "`recheck` is empty",
+                "the body is empty: its first paragraph states the claim",
+                "stem 1 (command): `output` is empty",
+                "stem 1 (command): `run` is empty",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_provenance_gets_its_required_fields_and_no_others() {
+        for provenance in Provenance::ALL {
+            let text = template(&draft(&[provenance]), TODAY);
+            let parsed = record::parse(&text, "r").unwrap();
+            for issue in &parsed.issues {
+                let unfilled = issue.message.contains("is empty")
+                    || issue.message.contains("must be an integer");
+                assert!(unfilled, "{provenance}: {}", issue.message);
+            }
+            assert_eq!(parsed.record.stems[0].provenance, Some(provenance));
+        }
+    }
+
+    #[test]
+    fn dates_are_filled_in_with_an_expiry_thirty_days_out() {
+        let text = template(&draft(&[Provenance::Post]), TODAY);
+        let stem = &record::parse(&text, "r").unwrap().record.stems[0];
+        assert_eq!(
+            stem.fields.get("observed"),
+            Some(&Value::Text("2026-11-14".to_owned()))
+        );
+        assert_eq!(
+            stem.fields.get("expires"),
+            Some(&Value::Text("2026-12-14".to_owned()))
+        );
+    }
+
+    #[test]
+    fn text_from_the_command_line_is_escaped() {
+        let topic = "the \"fast\" path\\mode";
+        let recheck = "grep -n 'x = \"1\"' src/a.rs";
+        let draft = Draft {
+            id: "r",
+            topic,
+            confidence: Some(Confidence::High),
+            recheck: Some(recheck),
+            stems: &[],
+        };
+        let record = record::parse(&template(&draft, TODAY), "r").unwrap().record;
+        assert_eq!(record.topic, topic);
+        assert_eq!(record.recheck, recheck);
+        assert_eq!(record.confidence, Some(Confidence::High));
+    }
+}

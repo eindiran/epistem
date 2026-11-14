@@ -1,0 +1,141 @@
+//! The provenances a stem can have and the fields each one requires.
+//!
+//! This is the table under "Stems and provenance" in `documentation/design.md`. Field
+//! names and kinds are defined here so that the parser, `epistem new`, and the checks
+//! agree on them.
+
+use std::fmt;
+
+/// Where a stem came from. Each stem has exactly one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
+pub(crate) enum Provenance {
+    /// Slack, email, IRC, or something a person said in the session
+    Message,
+    /// A bug report, forum thread, or blog post found by search
+    Post,
+    /// Documentation, a spec, a datasheet, a safety data sheet, a paper
+    Document,
+    /// A direct read of code or data in the repository
+    Source,
+    /// Output of a command, tool, or script
+    Command,
+    /// A measurement by an agent or a person
+    Measurement,
+    /// An inference from another record
+    Record,
+}
+
+impl Provenance {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Message,
+        Self::Post,
+        Self::Document,
+        Self::Source,
+        Self::Command,
+        Self::Measurement,
+        Self::Record,
+    ];
+
+    /// The value of a stem's `provenance` field.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Post => "post",
+            Self::Document => "document",
+            Self::Source => "source",
+            Self::Command => "command",
+            Self::Measurement => "measurement",
+            Self::Record => "record",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|provenance| provenance.name() == name)
+    }
+
+    /// Fields a stem of this provenance must carry.
+    ///
+    /// A `source` stem also needs `quote` or `sha256`. That choice cannot be listed here
+    /// and is enforced by the parser.
+    pub(crate) fn required(self) -> &'static [&'static str] {
+        match self {
+            Self::Message => &["who", "where", "quote", "observed", "expires"],
+            Self::Post => &["url", "quote", "observed", "expires"],
+            Self::Document => &["title", "revision", "locator", "quote", "observed"],
+            Self::Source => &["path"],
+            Self::Command => &["run", "output", "observed", "expires"],
+            Self::Measurement => &[
+                "instrument",
+                "method",
+                "value",
+                "uncertainty",
+                "samples",
+                "by",
+                "observed",
+            ],
+            Self::Record => &["id"],
+        }
+    }
+}
+
+impl fmt::Display for Provenance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Days from `observed` to the `expires` date that `epistem new` writes. 30 is the period
+/// the eval used for command output. The writer can edit the date.
+pub(crate) const DEFAULT_EXPIRY_DAYS: i32 = 30;
+
+/// What a stem field holds, which decides how it is validated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldKind {
+    /// A non-empty string
+    Text,
+    /// A date written as `YYYY-MM-DD`
+    Date,
+    /// An integer of at least 1
+    Count,
+    /// A SHA-256 digest as 64 hexadecimal characters
+    Sha256,
+    /// A path relative to the repository root that stays inside it
+    RepoPath,
+    /// A path relative to the store directory, under `.artifacts/`
+    ArtifactPath,
+}
+
+/// The kind of a stem field, or `None` for a name no provenance uses.
+///
+/// Any known field may appear on any stem. A name outside this list is rejected, so a
+/// misspelled optional field such as `expires` is reported and not ignored.
+pub(crate) fn field_kind(name: &str) -> Option<FieldKind> {
+    Some(match name {
+        "observed" | "expires" => FieldKind::Date,
+        "samples" => FieldKind::Count,
+        "sha256" => FieldKind::Sha256,
+        "path" => FieldKind::RepoPath,
+        "artifact" => FieldKind::ArtifactPath,
+        "who" | "where" | "quote" | "url" | "title" | "revision" | "locator" | "run" | "output"
+        | "instrument" | "method" | "value" | "uncertainty" | "by" | "id" | "key" => {
+            FieldKind::Text
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_required_field_has_a_kind() {
+        for provenance in Provenance::ALL {
+            for field in provenance.required() {
+                assert!(field_kind(field).is_some(), "{provenance}: {field}");
+            }
+        }
+    }
+}

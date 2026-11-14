@@ -1,0 +1,435 @@
+# epistem design
+
+epistem is a store of project knowledge written by and for coding agents. It lives in
+the repository next to the code and is separate from human documentation. Each record
+states one claim, the evidence for it, where each piece of evidence came from, and how
+sure the writer is, so that a later agent can tell what to rely on and how to recheck
+it.
+
+Implemented as `epistem` 0.1.0 in this repository. `README.md` covers installation and
+use. Each item is marked:
+
+- `Decided`: settled
+- `Proposed`: a default that has not been reviewed. It is built as written here
+
+Background and measurements are in the `agent-docs` repository: `research/prior-art.md`
+and `eval/README.md`.
+
+## Terms
+
+| Term | Meaning |
+| --- | --- |
+| Store | The records and artifacts of one repository |
+| Record | One file holding one claim, its stems, and a confidence |
+| Stem | One piece of evidence for a claim |
+| Provenance | Where a stem came from. Each stem has exactly one |
+| Confidence | The writer's judgment of how sure the claim is |
+| Artifact | Evidence that cannot be kept as text, stored with git-annex |
+
+## Overview
+
+```mermaid
+flowchart LR
+    subgraph repo["Repository (git)"]
+        block["AGENTS.md: epistem block"]
+        records["epistem/*.md records"]
+        links["epistem/.artifacts/ (annex symlinks)"]
+        code["Code and data"]
+    end
+    remotes[("git-annex remotes")]
+    agent["Coding agent"]
+    cli["epistem CLI"]
+    hook["pre-commit and CI"]
+
+    block -->|"index lists"| records
+    records -->|"source stems quote"| code
+    records -->|"stems cite path and key"| links
+    links -->|"git annex get"| remotes
+    agent -->|"reads"| block
+    agent -->|"reads and edits"| records
+    agent -->|"new, artifact add, artifact get"| cli
+    cli -->|"wraps git-annex"| links
+    cli -->|"regenerates index"| block
+    hook -->|"epistem check"| records
+```
+
+| Part | Role | Status |
+| --- | --- | --- |
+| Records | Text files in git, changed in the same commit as the code they describe | Decided |
+| Artifacts | Binary evidence in git-annex under `.artifacts/` | Decided |
+| `AGENTS.md` block | Always-loaded text: precedence sentence, write gate, index of records | Proposed |
+| `epistem` CLI | Lints the store and adds and fetches artifacts. Written in Rust 1.100 | Decided |
+| Reading without the CLI | A record is readable with file tools alone, so a harness without the binary can still use the store | Proposed |
+
+## Layout
+
+```
+<repo>/
+├── AGENTS.md                      holds the generated epistem block
+└── epistem/
+    ├── <record-id>.md             one record per file
+    └── .artifacts/
+        └── <record-id>/<file>     annexed, locked
+```
+
+| Choice | Reason | Status |
+| --- | --- | --- |
+| Artifacts in a dot directory, `.artifacts/` | `rg` and `fd` skip it by default, so searches return records and not binaries | Decided |
+| Records in a visible directory | The same tools find them by default | Decided |
+| Directory named `epistem/` at the repository root | Matches the tool | Proposed |
+| Artifacts grouped by record id | A record's evidence is found without reading its stems | Proposed |
+| One store per repository | Loading of nested `AGENTS.md` files is not measured | Proposed |
+
+## Record
+
+A record is a Markdown file with TOML front matter between `+++` lines. The body states
+the claim in its first paragraph, then the reason for the confidence, then anything a
+reader needs to interpret the stems.
+
+```markdown
++++
+id = "sleep-current-rev-b"
+topic = "sleep current of the rev B board"
+confidence = "medium"
+recheck = "Measure VBAT current in System OFF with the power profiler, 60 s average."
+
+[[stem]]
+provenance = "document"
+title = "XYZ1234 product specification"
+revision = "1.8"
+locator = "section 5.2.1"
+quote = "System OFF current, no RAM retention: 0.4 uA (typ)"
+observed = "2026-11-14"
+
+[[stem]]
+provenance = "measurement"
+instrument = "PPK2, source meter mode, 3.0 V"
+method = "Board in System OFF, debugger detached, 60 s average"
+value = "1.9 uA"
+uncertainty = "+/- 0.2 uA, instrument resolution"
+samples = 1
+by = "human"
+observed = "2026-11-14"
+artifact = ".artifacts/sleep-current-rev-b/system-off.ppk2"
+key = "SHA256E-s48213--<sha256>.ppk2"
++++
+
+The rev B board draws about 1.9 uA in System OFF, 1.5 uA above the SoC's typical figure.
+
+Confidence is medium: one board and one run, and the regulator's quiescent current was
+not measured separately.
+```
+
+The part number and values in the example are invented.
+
+| Field | Meaning | Status |
+| --- | --- | --- |
+| `id` | Slug, equal to the file name without `.md`: lowercase letters and digits in groups joined by single hyphens | Proposed |
+| `topic` | What the record is about, in one line. It is the record's line in the index | Proposed |
+| `confidence` | See [Confidence](#confidence) | Decided |
+| `recheck` | A command or procedure that would confirm or refute the claim | Proposed |
+| `[[stem]]` | Zero or more stems | Decided |
+
+`id`, `topic`, `confidence`, and `recheck` are required and may not be empty. The body
+is required. A field name that is not in this table is an error. `Proposed`.
+
+TOML is used because the `toml` crate is maintained and strict. One file per record keeps
+concurrent writers on different branches from conflicting unless they edit the same
+record. Both are `Proposed`.
+
+## Stems and provenance
+
+Each stem has one provenance. A record with several stems can rest on several
+provenances. `Decided`.
+
+The provenances are decided. The value names, required fields, and staleness rules below
+are `Proposed`.
+
+| `provenance` | Source | Required fields | Goes stale when |
+| --- | --- | --- | --- |
+| `message` | Slack, email, IRC, or something a person said in the session | `who`, `where`, `quote`, `observed`, `expires` | The person or policy changes |
+| `post` | A bug report, forum thread, or blog post found by search | `url`, `quote`, `observed`, `expires` | An upstream fix or a new version |
+| `document` | Documentation, a spec, a datasheet, a safety data sheet, a paper | `title`, `revision`, `locator`, `quote`, `observed` | A new revision |
+| `source` | A direct read of code or data in the repository | `path`, and `quote` or `sha256` | The quote leaves the file, or the hash changes |
+| `command` | Output of a command, tool, or script | `run`, `output`, `observed`, `expires` | The expiry date passes, or the environment changes |
+| `measurement` | A measurement by an agent or a person | `instrument`, `method`, `value`, `uncertainty`, `samples`, `by`, `observed` | The hardware or firmware revision changes |
+| `record` | An inference from another record | `id` of the premise | The premise changes |
+
+- A hypothesis is a record with no stems. The tool can then compute that a record is a
+  hypothesis, and a guess cannot be given another label without evidence being added.
+  The alternative is a stem whose provenance is `hypothesis`. `Proposed`.
+- Any stem may also carry `artifact` and `key`, which are given together. See
+  [Artifacts](#artifacts).
+- A `quote` is verbatim. A `source` stem uses `sha256` in place of `quote` for a file
+  that cannot be quoted, such as a binary or a CAD export. A stem with both is checked
+  against both.
+- `epistem check` compares a `source` quote with its file after collapsing each run of
+  whitespace to one space, so reindenting or rewrapping the file does not break the
+  quote. `Proposed`.
+- `output` is an excerpt with a line limit. The command in `run` regenerates the rest.
+  No number is set for the limit and it is not enforced. The record size limit in
+  [Budget](#budget) bounds it.
+- There is no ordering of provenances. A datasheet outranks a measurement for a rated
+  limit, and a measurement outranks a datasheet for what one board does.
+- A one-step inference is not worth a record. A `record` stem is for a conclusion that
+  rests on several findings, such as a root cause.
+
+Field values. `Proposed`.
+
+| Field | Value |
+| --- | --- |
+| `observed`, `expires` | A date as `YYYY-MM-DD`, in a string or as a bare TOML date. A stem is valid through its `expires` date |
+| `samples` | An integer of at least 1 |
+| `sha256` | 64 hexadecimal characters, in either case |
+| `path` | Relative to the repository root, with no `..` component |
+| `artifact` | Relative to the store directory, under `.artifacts/` |
+| Every other field | A string that is not empty |
+
+- A stem may also carry a field that the provenance table lists for another provenance,
+  so any stem can have `expires`. Any other field name is an error, so a misspelled
+  `expires` is reported.
+- `epistem new` writes an `expires` date 30 days after `observed` for the provenances
+  that require one. 30 days is the period the eval used for command output.
+
+## Confidence
+
+Every record carries a writer-assigned `confidence`, updated when the record is
+promoted. `Decided`.
+
+| Detail | Status |
+| --- | --- |
+| Values `low`, `medium`, `high` | Proposed |
+| Described to the writer as "how sure you are that the claim is true today" | Proposed |
+| No rule ties the value to the provenances of the stems | Proposed |
+| The body states the reason for the value, at every level | Proposed |
+| `epistem check` warns when a record's stems change and its `confidence` does not. The stems are compared with the record at `--base`, by default `HEAD`. Reordering stems is not a change | Proposed |
+| `epistem new` writes no default value. `confidence` stays empty, and fails the check, until the writer sets it | Proposed |
+
+The first three match the wording the eval used, which produced labels that tracked the
+evidence on both models tested. Requiring a reason only below `high` would make `high`
+the cheapest value to write. The warning exists because agents that rewrote a stale
+record in the eval left its `confidence` untouched in 9 of 9 cases.
+
+A measurement states its uncertainty in the stem (`uncertainty`, `samples`,
+`instrument`). `confidence` does not replace that.
+
+## Lifecycle
+
+```mermaid
+flowchart TD
+    start(["Finding passes the write gate"])
+    hyp["Hypothesis: record with no stems"]
+    sup["Supported: record with current stems"]
+    stale["Needs recheck"]
+    gone(["Deleted"])
+
+    start -->|"written without evidence"| hyp
+    start -->|"written with stems"| sup
+    hyp -->|"stem added (promotion)"| sup
+    hyp -->|"refuted"| gone
+    sup -->|"quote gone, stem expired, or premise changed"| stale
+    stale -->|"rechecked, stems and confidence rewritten"| sup
+    stale -->|"no longer true or needed"| gone
+```
+
+| Rule | Status |
+| --- | --- |
+| A record can be promoted from one provenance to another, and its confidence is updated then | Decided |
+| Promotion is adding or replacing stems | Proposed |
+| No status is stored. "Needs recheck" is computed by `epistem check` from the stems | Proposed |
+| A record that is no longer true is rewritten in place or deleted. Git history is the archive | Proposed |
+| A dead end worth keeping is written as a current fact about what fails | Proposed |
+| An agent that rechecks a record and finds it wrong corrects it in the same change | Proposed |
+
+`epistem list` and `epistem show` print the computed state. `Proposed`.
+
+| State | Computed when |
+| --- | --- |
+| `hypothesis` | The record has no stems |
+| `supported` | The record has stems and none is stale |
+| `needs-recheck` | A `source` stem's quote is gone or its hash differs, a stem is past `expires`, or a `record` stem's premise is missing, invalid, or `needs-recheck` |
+| `invalid` | The file is not a well-formed record |
+
+A premise whose text changed while it stayed `supported` is not detected. A `record`
+stem holds only the premise's id, so there is nothing to compare the premise against.
+
+## Artifacts
+
+Evidence that cannot be kept as text is stored with git-annex. Its path and key are in
+git with the records, and the bytes are in annex remotes. All of this section is
+`Decided` unless marked.
+
+- Artifacts stay locked. A locked file whose content is absent is a dangling symlink and
+  fails to open. An unlocked one becomes pointer text that reads like content.
+- A stem cites the artifact's path and its annex key, which has the form
+  `SHA256E-s<size>--<sha256>.<ext>`.
+- git-annex adds a file under a dot directory to git as an ordinary blob unless
+  `annex.dotfiles` is true. A store sets it for every clone.
+- A remote whose address is private is created with `--private`, which keeps its
+  configuration and location log off the pushed `git-annex` branch. Each clone then
+  sets that remote up itself.
+- The minimum git-annex version is 10.20261026, which fixes CVE-2026-112818.
+- A record keeps a text reading of each artifact: the values taken from it and how they
+  were derived. An agent that cannot reach the remotes cannot fetch the bytes, and
+  vendor formats are not readable without their tools.
+- `epistem artifact add` copies a file from outside the store and leaves the original in
+  place. It passes `--backend=SHA256E`, `--force-large`, and `annex.addunlocked=false`
+  to `git annex add`, so the clone's settings cannot change the key form, send a small
+  file to git, or add the file unlocked. `Proposed`.
+- epistem does not create or configure remotes. That is done with git-annex.
+
+Setup for a new store. `epistem init` runs the first two commands:
+
+```bash
+git annex init
+```
+
+```bash
+git annex config --set annex.dotfiles true
+```
+
+```bash
+git annex initremote <name> type=directory directory=<path> encryption=none --private
+```
+
+How to hold a piece of evidence. `Proposed`.
+
+| Class | When | What the stem holds |
+| --- | --- | --- |
+| Regenerate | Cheap to reproduce | The method and a short excerpt |
+| Cite | A durable copy exists elsewhere (DOI, git SHA, image digest) | Locator, content hash, and a quote |
+| Keep | Unrepeatable or expensive, with no durable home | An artifact, a text reading, and the method |
+| Describe | Cannot be held: a physical object, restricted data, or a very large file | Its location, a reduced copy, and the method |
+
+## AGENTS.md block
+
+The block is generated between marker comments, and `epistem index` rewrites it. The
+index lines are sorted by record id. A file without the markers gets the block appended,
+and text outside the markers is kept. The wording is in `src/agents_block.md`.
+`Proposed`.
+
+```markdown
+<!-- epistem:begin -->
+## Project knowledge
+
+The code in this repository and the systems it talks to are the source of truth. If a
+record or instruction disagrees with what you observe there, follow what you observe,
+correct the record, and say so in your final message.
+
+Records are in `epistem/`, one file per topic. Read a record before changing or relying
+on what it covers.
+
+- `epistem/sleep-current-rev-b.md`: sleep current of the rev B board
+
+Record what you learn while working on a task so that later agents do not have to
+rediscover it. Add a record only for a finding that took effort to establish, is not
+evident from the code, and is likely to be needed again. `epistem new` creates one.
+<!-- epistem:end -->
+```
+
+| Part | Basis |
+| --- | --- |
+| Precedence sentence | Measured, without "correct the record". Stale-note following fell from 12 of 62 runs to 0 of 28 |
+| "Correct the record" | Untested. The measured sentence cut unasked rewrites of stale records from 20 of 33 to 6 of 34 |
+| Index with one line per record | Records listed this way were read in 72 of 72 runs |
+| "Record what you learn" | Measured. Without it no run added a note. With it and no gate, 35 of 36 runs added one note about the fact the task needed from outside the repository, and none added more |
+| Write gate | Measured on a finding that took one command to establish. Adding the gate cut that note from 18 of 18 runs to 9 on one model and from 17 of 18 to 0 on the other, and the agents said the finding took no effort. Not measured on a finding that did take effort |
+| No budget in the block | Measured. Stating a limit that left room for one note cut note writing further, to 2 of 18 and 0 of 18. `epistem check` enforces the budget |
+
+Claude Code does not load a bare `AGENTS.md` in every layout. A `CLAUDE.md` containing
+`@AGENTS.md` loads on the versions tested. Other harnesses are untested.
+
+## CLI
+
+| Command | Does | Status |
+| --- | --- | --- |
+| `epistem check [--base <rev>]` | Lints the store | Decided |
+| `epistem artifact add <file> [--record <id>]` | Annexes a file under `.artifacts/<id>/` and prints its path and key as the `artifact` and `key` lines of a stem. `--record` is not needed for a file already at that path | Decided |
+| `epistem artifact get <path>` | Fetches an artifact's content from a remote and prints the file's absolute path | Decided |
+| `epistem index` | Regenerates the `AGENTS.md` block | Proposed |
+| `epistem init` | Creates the directory, initializes git-annex, sets `annex.dotfiles`, writes the `AGENTS.md` block | Proposed |
+| `epistem new <id> --topic <text> [--confidence <value>] [--recheck <text>] [--stem <provenance>]...` | Creates a record with the required fields for its stems, left empty for the writer | Proposed |
+| `epistem show <id>`, `epistem list` | Prints records with their computed state | Proposed |
+
+Exit codes: 0 on success, 1 when `epistem check` found an error, 2 when a command could
+not be carried out. A warning does not change the exit code. `Proposed`.
+
+Checks made by `epistem check`. The name is printed with each finding.
+
+| Check | Name | Result | Status |
+| --- | --- | --- | --- |
+| A cited key does not match its file, or the cited file is not an annexed artifact | `artifact-key` | Error | Decided |
+| git-annex is older than 10.20261026 | `annex-version` | Error | Decided |
+| An artifact has no known copy | `artifact-copies` | Warning | Decided |
+| A file under `.artifacts/` is tracked as an ordinary blob, or as anything other than a locked annexed file | `artifact-blob` | Error | Proposed |
+| A required field for a stem's provenance is missing, or a stem field is invalid | `stem-field` | Error | Proposed |
+| A `source` stem's quote is not in its file, or its hash differs | `source-drift` | Error | Proposed |
+| A `record` stem names a record that does not exist | `premise-missing` | Error | Proposed |
+| The `AGENTS.md` block differs from what `epistem index` would write | `index-block` | Error | Proposed |
+| The store is over budget | `budget` | Error | Proposed |
+| A stem is past its `expires` date | `stem-expired` | Warning | Proposed |
+| A record's stems changed and its `confidence` did not | `confidence-unchanged` | Warning | Proposed |
+| A record contains something that looks like a secret | `secret` | Error | Proposed |
+| A record file is malformed: no front matter, invalid TOML, a missing or invalid record field, or an empty body | `record-format` | Error | Proposed |
+
+- git-annex is required only when the store has artifacts. Without it, a store with a
+  tracked file under `.artifacts/` or a stem that cites one fails `annex-version`. An
+  old git-annex fails the check in any store and is not run on the repository.
+- The secret scan is built in. It matches private key blocks, passwords inside URLs,
+  and the token formats of AWS, GitHub, Slack, Google, JSON Web Tokens, and keys with
+  an `sk-` prefix. It has no rule for a generic `password = ...` assignment, which a
+  `source` quote of configuration code would match, and no way to suppress a finding.
+- `index-block` is not evaluated while a record has no usable `topic`. That record
+  already fails `record-format`.
+
+A quote that is gone fails the commit so that the agent making the change rechecks the
+record in that change. An expired stem only warns, because a date passing is unrelated
+to the commit being checked.
+
+## Budget
+
+`Proposed`. The numbers are placeholders. `epistem check` enforces them, and the
+`AGENTS.md` block does not state them.
+
+- At most 40 records in a store
+- At most 4 KB (4096 bytes) per record file
+- At most 100 characters per index line, counting the whole line with its path
+
+The survey found that large always-loaded context and high-volume note stores do
+worse than small curated ones.
+
+## Limits
+
+- Site-specific facts are out of scope. The store holds only what can be committed to
+  its repository. A fact that cannot be, such as a private host or a site's setup, has
+  no place in it. `Decided`.
+- Whether the write gate keeps a finding that took effort to establish is not measured.
+  The runs that tested it had only a finding that took one command.
+- Over-documentation did not appear in the runs. The tasks were small, with one fact
+  from outside the repository each.
+- The measurements cover two models of one family on one harness and a synthetic
+  project.
+- No run covered a record the reader cannot recheck, a record rewritten or merged by a
+  later agent, or a belief whose origin had left the writer's context.
+- git-annex replaces a linked worktree's `.git` file with a symlink. That works with
+  git, and `epistem check` and `epistem artifact get` are tested in a linked worktree.
+  It is untested with tools that manage worktrees.
+- `git annex init` records a description of the clone on the `git-annex` branch,
+  `user@host:path` by default. `epistem init` runs it without a description. A user who
+  does not want a host name published runs `git annex init <description>` first.
+  `Decided`: left as it is for now.
+- Cycles among `record` stems are not reported.
+
+## Open questions
+
+Version 0.1 had to pick an answer for the first four. Each is still open.
+
+| Question | Version 0.1 |
+| --- | --- |
+| Hypothesis as a record with no stems, or as a stem provenance | A record with no stems. `hypothesis` is rejected as a provenance |
+| The directory name, and stores in a monorepo | `epistem/` at the repository root, one store per repository |
+| Default expiry periods per provenance | `epistem new` writes 30 days for `message`, `post`, and `command`. No period is enforced |
+| Whether `epistem check` scans for secrets itself or calls an existing scanner | A built-in scan with a short list of patterns |
+| Distribution: a pre-commit hook built from this repository, prebuilt binaries, or both | Neither. `cargo install` from a checkout, and a `language: system` pre-commit hook |
+| Whether records are marked `linguist-generated` in pull request diffs | Not addressed |
+| The line limit for `output` | Not set |
