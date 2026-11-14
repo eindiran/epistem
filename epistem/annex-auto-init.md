@@ -2,35 +2,30 @@
 id = "annex-auto-init"
 topic = "when git-annex initializes a clone by itself, and what that writes"
 confidence = "high"
-recheck = "Clone a store that has an annexed artifact. Run each epistem command there and print `git config --get annex.uuid` after each one."
+recheck = "From the repository root, run the `run` line of the `command` stem and compare what it prints with `output`."
 
 [[stem]]
 provenance = "command"
-run = '''
-In a fresh clone of a store with one annexed artifact, after each of
-  epistem list; epistem show demo; epistem index; epistem new other --topic t; epistem check
-run: git config --get annex.uuid
-Then: git config --local --get-regexp '^(annex|filter\.annex)\.'
-      cat .git/info/attributes; ls .git/hooks; git show git-annex:uuid.log
-In a second fresh clone: epistem artifact get .artifacts/demo/cap.bin
-In a fresh clone of a store without artifacts: epistem check
-'''
+run = "cargo build --quiet && scripts/measure-annex-init.sh triggers target/debug/epistem"
 output = '''
+git-annex 10.20261113, Darwin
 fresh clone: annex.uuid unset
 after epistem list: annex.uuid unset
 after epistem show demo: annex.uuid unset
 after epistem index: annex.uuid unset
 after epistem new other --topic t: annex.uuid unset
 after epistem check: annex.uuid set
-annex.uuid UUID
-annex.version 10
-filter.annex.smudge git-annex smudge -- %f
-filter.annex.clean git-annex smudge --clean -- %f
-filter.annex.process git-annex filter-process
-* filter=annex
+git config: annex.uuid=UUID
+git config: annex.version=10
+git config: filter.annex.clean=git-annex smudge --clean -- %f
+git config: filter.annex.process=git-annex filter-process
+git config: filter.annex.smudge=git-annex smudge -- %f
+git config: remote.origin.annex-uuid=UUID
+.git/info/attributes: * filter=annex
 hooks: post-checkout post-merge post-receive pre-commit pre-push
-UUID USER@HOST:PATH timestamp=T
-after epistem artifact get: annex.uuid set
+.git/annex: created
+uuid.log on the git-annex branch: UUID USER@HOST:PATH timestamp=T
+after epistem artifact get in a second clone: annex.uuid set
 store without artifacts, after epistem check: annex.uuid unset
 '''
 observed = "2026-11-14"
@@ -51,11 +46,11 @@ initialized by git-annex itself the first time an epistem command needs the anne
 `list`, `show`, `index`, `new`, and `check` in a store without artifacts leave the clone
 as it is.
 
-Initialization writes `annex.uuid`, `annex.version`, and three `filter.annex.*` keys to
-the clone's git configuration, `* filter=annex` to `.git/info/attributes`, five git
-hooks, `.git/annex/`, and a `user@host:path` description on the clone's `git-annex`
-branch.
+Initialization writes `annex.uuid`, `annex.version`, three `filter.annex.*` keys, and
+`remote.origin.annex-uuid` to the clone's git configuration, `* filter=annex` to
+`.git/info/attributes`, five git hooks, `.git/annex/`, and a `user@host:path`
+description on the clone's `git-annex` branch.
 
-Confidence is high: each line was measured in fresh clones on the day recorded. The
-output is the summary a script printed, with the UUID, the description, and the
-timestamp masked. The `source` stem is the call that makes `check` run git-annex.
+Confidence is high: `scripts/measure-annex-init.sh` measured each line in fresh clones
+on the day recorded. The script masks the UUID, the description, and the timestamp. The
+`source` stem is the call that makes `check` run git-annex.

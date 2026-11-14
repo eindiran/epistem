@@ -221,7 +221,7 @@ mod tests {
         let limits = [
             crate::budget::MAX_RECORDS,
             crate::budget::MAX_RECORD_BYTES,
-            crate::budget::MAX_INDEX_LINE_CHARS,
+            crate::budget::MAX_TOPIC_CHARS,
         ];
         for limit in limits {
             assert!(

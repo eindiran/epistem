@@ -45,6 +45,12 @@ The file has the required fields for each stem, left empty. Fill them in, set
 the reason for the confidence. A record with no stems is a hypothesis, and so is a
 record inferred only from hypotheses.
 
+The `run` field of a `command` stem holds one command. When the method has several
+steps, commit a script that carries them out and prints what the record quotes, and
+make `run` the command that runs it. Rechecking the record is then one command.
+`scripts/measure-annex-init.sh` is the script behind three records in this repository's
+own store.
+
 Attach evidence that cannot be kept as text:
 
 ```bash
@@ -75,7 +81,7 @@ the code they describe.
 | `epistem new <id> --topic <text> [--confidence low\|medium\|high] [--recheck <text>] [--stem <provenance>]...` | Creates `epistem/<id>.md`. Never overwrites a record |
 | `epistem check [--base <rev>]` | Lints the store. The checks are listed in the design document |
 | `epistem index` | Rewrites the text between `<!-- epistem:begin -->` and `<!-- epistem:end -->` in `AGENTS.md`. Appends the block when the file has none. Marker lines inside a fenced code block are ignored |
-| `epistem list` | One line per record: id, state, confidence, topic |
+| `epistem list` | One line per record, in id order: id, state, confidence, topic |
 | `epistem show <id>` | The record's state, the reasons for it, the recheck procedure when it is needed, then the file |
 | `epistem artifact add <file> [--record <id>]` | Annexes a file as `epistem/.artifacts/<id>/<file>` and prints its path and key. A file already at that path is annexed in place and needs no `--record` |
 | `epistem artifact get <path>` | Fetches an artifact's content from a git-annex remote and prints its absolute path. Takes the path as a stem cites it (`.artifacts/<id>/<file>`) or a file path |
@@ -107,6 +113,7 @@ The name in brackets identifies the check.
 
 - Records are the Markdown files directly in `epistem/`. One in a subdirectory is an
   error (`record-location`), since nothing would read it.
+- `topic` is at most 80 characters (`budget`). The id does not count toward it.
 - A `source` stem cannot cite a file in `epistem/`. Cite a record with a `record` stem
   and an artifact with `artifact` and `key`.
 - `expires` cannot be before the stem's `observed`, and `observed` cannot be more than
@@ -142,16 +149,11 @@ guess from a second record does not make either one supported.
 - `git annex init` records a description of the clone, `user@host:path` by default, on
   the `git-annex` branch, which is pushed along with the store's settings. To avoid
   publishing a host name, run `git annex init <description>` before `epistem init`.
-- git-annex also initializes a clone by itself the first time a command needs the annex
-  there, with that same default description. In a clone where `git annex init` has not
-  been run, two commands trigger it: `epistem check` when the store has an annexed
-  artifact, and `epistem artifact get`. `list`, `show`, `new`, and `index` never run
-  git-annex, and `artifact add` refuses while the clone is not initialized. Besides the
-  description on the clone's `git-annex` branch, initialization writes `annex.uuid`,
-  `annex.version`, and `filter.annex.*` to the clone's git configuration, creates
-  `.git/annex/`, adds `* filter=annex` to `.git/info/attributes`, and installs git
-  hooks. To choose the description, run `git annex init <description>` in the clone
-  before either command.
+- git-annex also initializes a clone by itself, with that default description, the
+  first time `epistem check` or `epistem artifact get` needs the annex there. To choose
+  the description, run `git annex init <description>` in the clone first. The triggers,
+  what initialization writes, and how to prevent it are recorded in
+  `epistem/annex-auto-init.md` and the records that cite it.
 
 ## Running the check on commit
 
@@ -193,14 +195,17 @@ make check
 | --- | --- |
 | `make build` | Builds all targets |
 | `make test` | Runs the unit and integration tests |
-| `make lint` | Runs clippy with warnings denied, and `cargo audit` |
+| `make lint` | Runs clippy with warnings denied, `cargo audit`, and `shellcheck` on `scripts/` |
 | `make deny` | Runs `cargo deny check` |
 | `make format` | Runs `cargo fmt` |
 | `make check` | Format check, lint, deny, test, and `pre-commit run --all-files` |
 
 - The integration tests in `tests/cli.rs` run the built binary against git repositories
   in temporary directories, with a git-annex `type=directory` special remote. They need
-  `git` and a git-annex of the minimum version on `PATH`.
+  `git`, a git-annex of the minimum version, and `bash` on `PATH`.
+- The repository has a store of its own in `epistem/`. Run `epistem check` here after
+  changing code that a record quotes. `scripts/measure-annex-init.sh` reproduces the
+  git-annex measurements those records cite, and the integration tests run it.
 - `EPISTEM_TODAY=YYYY-MM-DD` overrides today's date, which decides stem expiry.
 - The wording of the `AGENTS.md` block is in `src/agents_block.md` and nowhere else.
 - The budget limits are constants in `src/budget.rs`.

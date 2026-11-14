@@ -2,14 +2,15 @@
 //!
 //! Each test gets its own temporary directory holding a repository, a home directory, and
 //! a git configuration file, so the tests do not read the user's git settings. They need
-//! `git` and a git-annex of at least the minimum version on `PATH`.
+//! `git` and a git-annex of at least the minimum version on `PATH`, and `bash` for the
+//! measurement script.
 
 #![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
 
@@ -1126,4 +1127,112 @@ fn only_check_and_artifact_get_initialize_git_annex_in_a_clone() {
         0
     );
     assert!(annex_uuid(&repo, &second_clone).is_some());
+}
+
+#[test]
+fn records_come_in_id_order_in_list_index_and_check() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    // Sorted by file name, `annex.md` would come after `annex-linux.md`: `.` is after
+    // `-` in ASCII.
+    let expired = command_stem("limit 50", "2026-11-01");
+    repo.record("annex-linux", &expired);
+    repo.record("annex", &expired);
+
+    let list = repo.ok(&["list"]);
+    let listed: Vec<&str> = list
+        .stdout
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(listed, ["annex", "annex-linux"]);
+
+    let agents = repo.read("AGENTS.md");
+    let indexed: Vec<&str> = agents
+        .lines()
+        .filter(|line| line.starts_with("- `epistem/"))
+        .collect();
+    assert_eq!(
+        indexed,
+        [
+            "- `epistem/annex.md`: topic of annex",
+            "- `epistem/annex-linux.md`: topic of annex-linux"
+        ]
+    );
+
+    assert_eq!(
+        repo.ok(&["check"]).stdout,
+        "epistem/annex.md: warning: stem 1 (command): expired on 2026-11-01 [stem-expired]\n\
+         epistem/annex-linux.md: warning: stem 1 (command): expired on 2026-11-01 [stem-expired]\n\
+         0 errors, 2 warnings\n"
+    );
+}
+
+#[test]
+fn the_topic_limit_does_not_depend_on_the_length_of_the_id() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    let id = "a-record-whose-id-is-forty-characters-xx";
+    let with_topic = |topic: &str| {
+        repo.write(
+            &format!("epistem/{id}.md"),
+            &record_text(id, "low", "").replace(&format!("topic of {id}"), topic),
+        );
+        repo.ok(&["index"]);
+        repo.epistem(&["check"])
+    };
+
+    let fits = with_topic(&"t".repeat(80));
+    assert_eq!(fits.stdout, "0 errors, 0 warnings\n", "{fits:?}");
+
+    let over = with_topic(&"t".repeat(81));
+    assert_eq!(over.code, 1, "{over:?}");
+    assert_eq!(
+        over.stdout,
+        format!(
+            "epistem/{id}.md: error: `topic` is 81 characters, over the limit of 80: shorten it [budget]\n\
+             1 error, 0 warnings\n"
+        )
+    );
+}
+
+/// The script that three of this repository's own records cite as their `run` command.
+const MEASURE_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/measure-annex-init.sh");
+
+#[test]
+fn the_measurement_script_runs_against_the_built_binary() {
+    // One line per section that depends on what epistem does. The script stops with a
+    // failure when a command it sets a store up with fails, so a change to the command
+    // line that it has not followed fails here.
+    let sections = [
+        ("triggers", "after epistem check: annex.uuid set"),
+        (
+            "switches",
+            ".noannex: epistem check exit 2; annex.uuid unset",
+        ),
+        ("publication", "after git push origin --all: 2"),
+    ];
+    // Started together, since each takes a few seconds.
+    let runs = sections.map(|(section, expected)| {
+        let child = Command::new(MEASURE_SCRIPT)
+            .args([section, env!("CARGO_BIN_EXE_epistem")])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        (section, expected, child)
+    });
+    for (section, expected, child) in runs {
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success(),
+            "{section}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.lines().any(|line| line == expected),
+            "{section}: {stdout}"
+        );
+    }
 }

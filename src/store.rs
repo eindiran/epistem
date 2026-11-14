@@ -52,7 +52,7 @@ impl Store {
         self.dir().join(format!("{id}.{RECORD_EXTENSION}"))
     }
 
-    /// Every record file in the store, sorted by file name. A store directory that does
+    /// Every record file in the store, sorted by record id. A store directory that does
     /// not exist has no records. Only files directly in the store directory are records;
     /// [`Store::misplaced`] finds Markdown files further down.
     pub(crate) fn load(&self) -> Result<Vec<RecordFile>, Error> {
@@ -61,7 +61,9 @@ impl Store {
             .map(|entry| entry.path())
             .filter(|path| has_record_extension(path) && path.is_file())
             .collect();
-        paths.sort();
+        // By the name without its extension. Whole file names would put `a.md` after
+        // `a-b.md`, since `.` is after `-` in ASCII.
+        paths.sort_by(|a, b| a.file_stem().cmp(&b.file_stem()));
         paths.iter().map(|path| RecordFile::read(path)).collect()
     }
 
@@ -121,6 +123,14 @@ fn subdirectories(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 /// it.
 pub(crate) fn record_rel_path(file_id: &str) -> String {
     format!("{STORE_DIR}/{file_id}.{RECORD_EXTENSION}")
+}
+
+/// `path` without the record extension. Sorted by this key, record paths come in record
+/// id order, which is the order [`Store::load`] returns records in.
+pub(crate) fn id_order(path: &str) -> &str {
+    path.strip_suffix(RECORD_EXTENSION)
+        .and_then(|rest| rest.strip_suffix('.'))
+        .unwrap_or(path)
 }
 
 /// A record file as found on disk.
@@ -186,7 +196,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn records_load_sorted_by_name_and_other_files_are_left_out() {
+    fn records_load_sorted_and_other_files_are_left_out() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store {
             root: temp.path().to_path_buf(),
@@ -216,6 +226,39 @@ mod tests {
         let mut expected = ids.map(str::to_owned);
         expected.sort();
         assert_eq!(loaded, expected);
+    }
+
+    #[test]
+    fn a_record_loads_before_one_whose_id_extends_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store {
+            root: temp.path().to_path_buf(),
+        };
+        fs::create_dir_all(store.dir()).unwrap();
+        // With the extension, `annex.md` would sort after `annex-linux.md`: `.` is after
+        // `-` in ASCII.
+        let in_id_order = ["annex", "annex-linux", "annex-switches", "annexed"];
+        for id in in_id_order.iter().rev() {
+            fs::write(store.record_path(id), "").unwrap();
+        }
+        let loaded: Vec<String> = store
+            .load()
+            .unwrap()
+            .into_iter()
+            .map(|file| file.file_id)
+            .collect();
+        assert_eq!(loaded, in_id_order);
+    }
+
+    #[test]
+    fn id_order_drops_only_the_record_extension() {
+        assert_eq!(id_order("epistem/annex.md"), "epistem/annex");
+        assert_eq!(id_order("epistem"), "epistem");
+        assert_eq!(id_order("epistem/amd"), "epistem/amd");
+        assert_eq!(
+            id_order("epistem/.artifacts/annex/capture.bin"),
+            "epistem/.artifacts/annex/capture.bin"
+        );
     }
 
     #[test]

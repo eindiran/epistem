@@ -11,7 +11,7 @@ use std::path::Path;
 use jiff::civil::Date;
 
 use crate::annex::{self, Availability};
-use crate::budget::{MAX_INDEX_LINE_CHARS, MAX_RECORD_BYTES, MAX_RECORDS};
+use crate::budget::{MAX_RECORD_BYTES, MAX_RECORDS, MAX_TOPIC_CHARS};
 use crate::date;
 use crate::error::Error;
 use crate::git;
@@ -20,7 +20,7 @@ use crate::provenance::Provenance;
 use crate::record::{self, Scope, Stem};
 use crate::secrets;
 use crate::state;
-use crate::store::{AGENTS_FILE, ARTIFACTS_DIR, RecordFile, STORE_DIR, Store};
+use crate::store::{AGENTS_FILE, ARTIFACTS_DIR, RecordFile, STORE_DIR, Store, id_order};
 
 /// Whether a finding fails the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +116,7 @@ pub(crate) fn run(store: &Store, today: Date, base: Option<&str>) -> Result<Vec<
     findings.extend(artifacts(store.root(), &files)?);
     findings.extend(confidence(store.root(), &files, base)?);
     // Stable, so one record's findings stay in the order the checks ran.
-    findings.sort_by(|a, b| a.location.cmp(&b.location));
+    findings.sort_by(|a, b| id_order(&a.location).cmp(id_order(&b.location)));
     Ok(findings)
 }
 
@@ -283,13 +283,13 @@ fn budget(files: &[RecordFile]) -> Vec<Finding> {
         let Some(record) = file.record() else {
             continue;
         };
-        let line_chars = index::line(&file.file_id, &record.topic).chars().count();
-        if line_chars > MAX_INDEX_LINE_CHARS {
+        let topic_chars = record.topic.chars().count();
+        if topic_chars > MAX_TOPIC_CHARS {
             findings.push(Finding::error(
                 BUDGET,
                 file.rel_path(),
                 format!(
-                    "its index line is {line_chars} characters, over the limit of {MAX_INDEX_LINE_CHARS}: shorten `topic`"
+                    "`topic` is {topic_chars} characters, over the limit of {MAX_TOPIC_CHARS}: shorten it"
                 ),
             ));
         }
@@ -662,26 +662,18 @@ mod tests {
     }
 
     #[test]
-    fn the_index_line_limit_counts_characters_of_the_whole_line() {
-        let fixed = index::line("r", "").chars().count();
-        // Two-byte characters, so a byte count would be over the limit.
-        let fits = record(
-            "r",
-            &"\u{e9}".repeat(MAX_INDEX_LINE_CHARS - fixed),
-            "",
-            "A claim.",
-        );
+    fn the_topic_limit_counts_characters_of_the_topic_alone() {
+        // The id is long enough that the whole index line is far over the topic limit,
+        // and the characters are two bytes each, so a byte count would be over it too.
+        let id = "a-record-whose-id-is-forty-characters-xx";
+        assert_eq!(id.len(), 40);
+        let fits = record(id, &"\u{e9}".repeat(MAX_TOPIC_CHARS), "", "A claim.");
         assert_eq!(budget(&[fits]), []);
-        let over = record(
-            "r",
-            &"\u{e9}".repeat(MAX_INDEX_LINE_CHARS - fixed + 1),
-            "",
-            "A claim.",
-        );
+        let over = record(id, &"\u{e9}".repeat(MAX_TOPIC_CHARS + 1), "", "A claim.");
         assert_eq!(
             summary(&budget(&[over])),
             [
-                "epistem/r.md: error: its index line is 101 characters, over the limit of 100: shorten `topic` [budget]"
+                "epistem/a-record-whose-id-is-forty-characters-xx.md: error: `topic` is 81 characters, over the limit of 80: shorten it [budget]"
             ]
         );
     }

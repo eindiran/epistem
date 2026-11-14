@@ -174,6 +174,11 @@ are `Proposed`.
 - `output` is an excerpt with a line limit. The command in `run` regenerates the rest.
   No number is set for the limit and it is not enforced. The record size limit in
   [Budget](#budget) bounds it.
+- `run` is one command. A method with several steps goes in a script committed to the
+  repository, and `run` is the command that runs it. The script prints the lines that
+  `output` quotes, with values that differ between runs masked, so a recheck is one
+  command and a comparison. A sequence of steps described in prose cannot be rerun as
+  written. `Proposed`.
 - There is no ordering of provenances. A datasheet outranks a measurement for a rated
   limit, and a measurement outranks a datasheet for what one board does.
 - A one-step inference is not worth a record. A `record` stem is for a conclusion that
@@ -365,10 +370,14 @@ Claude Code does not load a bare `AGENTS.md` in every layout. A `CLAUDE.md` cont
 | `epistem index` | Regenerates the `AGENTS.md` block | Proposed |
 | `epistem init` | Creates the directory, initializes git-annex, sets `annex.dotfiles`, writes the `AGENTS.md` block | Proposed |
 | `epistem new <id> --topic <text> [--confidence <value>] [--recheck <text>] [--stem <provenance>]...` | Creates a record with the required fields for its stems, left empty for the writer | Proposed |
-| `epistem show <id>`, `epistem list` | Prints records with their computed state | Proposed |
+| `epistem show <id>`, `epistem list` | Prints records with their computed state. `list` is in record id order | Proposed |
 
 Exit codes: 0 on success, 1 when `epistem check` found an error, 2 when a command could
 not be carried out. A warning does not change the exit code. `Proposed`.
+
+Records are ordered by id wherever several are shown: in `list`, in the index, and in
+the findings of `check`. Ordering by file name would put `a.md` after `a-b.md`, because
+`.` sorts after `-`. `Proposed`.
 
 Checks made by `epistem check`. The name is printed with each finding.
 
@@ -416,7 +425,9 @@ to the commit being checked.
 
 - At most 40 records in a store
 - At most 4 KB (4096 bytes) per record file
-- At most 100 characters per index line, counting the whole line with its path
+- At most 80 characters in a record's `topic`. The limit is on the topic alone. The
+  rest of an index line is the record's path, so a limit on the whole line would leave
+  a record with a long id a short topic
 
 The survey found that large always-loaded context and high-volume note stores do
 worse than small curated ones.
@@ -441,17 +452,12 @@ worse than small curated ones.
   `user@host:path` by default. `epistem init` runs it without a description. A user who
   does not want a host name published runs `git annex init <description>` first.
   `Decided`: left as it is for now.
-- git-annex also initializes a clone by itself, the first time a command needs the
-  annex there. In a clone where `git annex init` has not been run, `epistem check`
-  does this when the store has an annexed artifact, and `epistem artifact get` always
-  does. The other commands do not: `list`, `show`, `new`, and `index` never run
-  git-annex, `check` runs only `git annex version` in a store without artifacts, and
-  `artifact add` refuses while the clone is not initialized. Initialization writes
-  `annex.uuid`, `annex.version`, and `filter.annex.*` to the clone's git configuration,
-  creates `.git/annex/`, adds `* filter=annex` to `.git/info/attributes`, installs git
-  hooks, and adds the clone to its `git-annex` branch with the default
-  `user@host:path` description. Observed with git-annex 10.20261113. Left as it is,
-  like the item above.
+- git-annex also initializes a clone by itself, with the default description, the first
+  time `epistem check` or `epistem artifact get` needs the annex there. Running
+  `git annex init <description>` in the clone first sets the description. The triggers,
+  what initialization writes, and the switches that prevent it are in the records of
+  this repository's own store: `epistem/annex-auto-init.md` and the records that cite
+  it. Left as it is, like the item above.
 - `epistem check` reports nothing for records that cite only each other. They are
   hypotheses, and a hypothesis passes the check.
 

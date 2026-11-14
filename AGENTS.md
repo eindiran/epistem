@@ -8,9 +8,9 @@ correct the record, and say so in your final message.
 Records are in `epistem/`, one file per topic. Read a record before changing or relying
 on what it covers.
 
+- `epistem/annex-auto-init.md`: when git-annex initializes a clone by itself, and what that writes
 - `epistem/annex-auto-init-linux.md`: whether git-annex initializes a clone the same way on Linux
 - `epistem/annex-auto-init-switches.md`: stopping git-annex from initializing a clone
-- `epistem/annex-auto-init.md`: when git-annex initializes a clone by itself, and what that writes
 - `epistem/annex-description-publication.md`: which pushes publish a clone's git-annex description
 
 Record what you learn while working on a task so that later agents do not have to

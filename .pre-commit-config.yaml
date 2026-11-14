@@ -24,11 +24,11 @@ repos:
         pass_filenames: false
         files: \.rs$
       - id: cargo-lint
-        name: clippy and cargo audit
+        name: clippy, cargo audit, and shellcheck
         entry: make lint
         language: system
         pass_filenames: false
-        files: (\.rs|Cargo\.(toml|lock)|clippy\.toml)$
+        files: (\.rs|Cargo\.(toml|lock)|clippy\.toml|scripts/.*\.sh)$
       - id: cargo-deny
         name: cargo deny check
         entry: make deny
@@ -40,7 +40,7 @@ repos:
         entry: make test
         language: system
         pass_filenames: false
-        files: (\.rs|Cargo\.(toml|lock)|src/agents_block\.md)$
+        files: (\.rs|Cargo\.(toml|lock)|src/agents_block\.md|scripts/.*\.sh)$
       - id: checkmake
         name: checkmake
         entry: checkmake
