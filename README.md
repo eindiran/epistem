@@ -185,6 +185,20 @@ The name in brackets identifies the check.
 - `topic` is at most 80 characters (`budget`). The id does not count toward it.
 - A `source` stem cannot cite a file in `epistem/`. Cite a record with a `record` stem
   and an artifact with `artifact` and `key`.
+- A `source` stem cites a file that a commit can hold. A path inside `.git/`, a path
+  that git ignores, and a path behind a symbolic link that leaves the repository are
+  errors (`stem-field`), and `stem add` refuses them. A file that is not tracked yet is
+  accepted: stage it with the record, or `check --staged` reports that it is not in the
+  index.
+- A command that writes a record refuses, with exit code 2 and nothing written, when
+  the result would be an error in `epistem check`: an empty required field, a quote that
+  is not in its file, a premise that does not exist, a secret, a record or a store over
+  its size limit. The message lists the findings. `epistem new --draft` is the exception,
+  since a draft is unfinished by intent.
+- A stem that cites its file by `sha256` alone is rechecked with
+  `epistem stem refresh <id> <n> --accept`. `lines=` is refused for it.
+- A record id is lowercase letters and digits joined by hyphens, in every command. An
+  id that is not one, such as a path, names no record.
 - `expires` cannot be before the stem's `observed`, and `observed` cannot be more than
   one day after today.
 - Changing a record's stems is an error (`confidence-unchanged`) until `confidence`
@@ -216,7 +230,11 @@ guess from a second record does not make either one supported.
 ## Artifacts and git-annex
 
 - `epistem artifact add` leaves the original file where it was and stages the annexed
-  symbolic link.
+  symbolic link. The record has to exist first.
+- An artifact that no stem cites is a warning (`artifact-uncited`), since an artifact is
+  added before a stem names it. `--stem <n>` writes the citation in the same step.
+- An artifact that was unlocked with `git annex unlock` is an error until it is locked
+  again with `git annex lock <path>`.
 - Remotes are managed with git-annex directly. For a remote whose address is private:
 
   ```bash
@@ -275,6 +293,11 @@ make check
   hooks. `scripts/measure-annex-init.sh` reproduces the git-annex measurements the
   records cite, and the integration tests run it.
 - `EPISTEM_TODAY=YYYY-MM-DD` overrides today's date, which decides stem expiry.
+- Commands that change a record or the `AGENTS.md` block hold one lock for the whole
+  store while they read, change, and write, so two of them at once do not lose each
+  other's change. The lock file is `epistem.lock` in the git directory. A file is
+  replaced by writing a temporary file beside it and renaming it, and it keeps its line
+  endings, Windows ones included.
 - The wording of the `AGENTS.md` block is in `src/agents_block.md` and nowhere else.
 - The budget limits are constants in `src/budget.rs`.
 

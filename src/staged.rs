@@ -15,6 +15,33 @@ use crate::error::Error;
 use crate::git::{self, SYMLINK_MODE};
 use crate::store::{AGENTS_FILE, ARTIFACTS_DIR, STORE_DIR, Store};
 
+/// The files at or under `paths` that a commit would hold.
+///
+/// A path added with `git add --intent-to-add` is in the index with no content, and the
+/// commit leaves it out, so it is left out here. A path whose merge is not resolved has
+/// no staged version to read, and the check cannot say anything about the commit until
+/// it is resolved: that is an error, naming each such path once.
+fn staged_files(root: &std::path::Path, paths: &[&str]) -> Result<Vec<git::Tracked>, Error> {
+    let entries = git::tracked(root, paths)?;
+    let mut unmerged: Vec<&str> = entries
+        .iter()
+        .filter(|entry| entry.stage != 0)
+        .map(|entry| entry.path.as_str())
+        .collect();
+    unmerged.dedup();
+    if !unmerged.is_empty() {
+        return Err(Error::Invalid(format!(
+            "the merge is not resolved for {}: resolve it and stage the result, then run the check again",
+            unmerged.join(", ")
+        )));
+    }
+    let intended = git::intent_to_add(root, paths)?;
+    Ok(entries
+        .into_iter()
+        .filter(|entry| !intended.contains(&entry.path))
+        .collect())
+}
+
 /// Files of a repository as they are in its index.
 #[derive(Debug)]
 pub(crate) struct Snapshot {
@@ -41,7 +68,7 @@ impl Snapshot {
             repo_root: repo.root().to_path_buf(),
         };
         let artifacts = format!("{STORE_DIR}/{ARTIFACTS_DIR}/");
-        let staged = git::tracked(repo.root(), &[STORE_DIR, AGENTS_FILE])?;
+        let staged = staged_files(repo.root(), &[STORE_DIR, AGENTS_FILE])?;
         let paths: Vec<&str> = staged
             .iter()
             .map(|file| file.path.as_str())
@@ -64,7 +91,7 @@ impl Snapshot {
             return Ok(());
         }
         // A path that names a directory lists the files below it, which are not wanted.
-        let staged: Vec<_> = git::tracked(&self.repo_root, paths)?
+        let staged: Vec<_> = staged_files(&self.repo_root, paths)?
             .into_iter()
             .filter(|file| paths.contains(&file.path.as_str()))
             .collect();

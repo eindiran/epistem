@@ -9,11 +9,13 @@ use std::io::{self, Write};
 
 use jiff::civil::Date;
 
+use crate::check;
 use crate::date;
+use crate::edit;
 use crate::error::Error;
 use crate::provenance::{DEFAULT_EXPIRY_DAYS, FieldKind, Provenance, field_kind};
-use crate::record::{Confidence, FENCE, is_slug};
-use crate::store::{Store, record_rel_path};
+use crate::record::{self, Confidence, FENCE, is_slug};
+use crate::store::{RecordFile, Store, record_rel_path};
 
 /// What `epistem new` was asked to create.
 #[derive(Debug)]
@@ -29,24 +31,19 @@ pub(crate) struct Draft<'a> {
     pub(crate) reason: Option<&'a str>,
 }
 
-/// A TOML string literal holding `text`.
-pub(crate) fn toml_string(text: &str) -> String {
-    toml::Value::String(text.to_owned()).to_string()
-}
-
 /// The text of a new record file for `draft`, with `observed` dates set to `today`.
 fn template(draft: &Draft, today: Date) -> String {
     let mut lines = vec![
         FENCE.to_owned(),
-        format!("id = {}", toml_string(draft.id)),
-        format!("topic = {}", toml_string(draft.topic)),
+        format!("id = {}", edit::string(draft.id)),
+        format!("topic = {}", edit::string(draft.topic)),
         format!(
             "confidence = {}",
-            toml_string(draft.confidence.map_or("", Confidence::name))
+            edit::string(draft.confidence.map_or("", Confidence::name))
         ),
         format!(
             "recheck = {}",
-            toml_string(draft.recheck.unwrap_or_default())
+            edit::string(draft.recheck.unwrap_or_default())
         ),
     ];
     for provenance in draft.stems {
@@ -89,9 +86,37 @@ fn placeholder(field: &str, today: Date) -> String {
     }
 }
 
+/// Whether the record file `text` holds what `draft` asked for.
+fn reads_back(text: &str, draft: &Draft) -> bool {
+    let Ok(parsed) = record::parse(text, draft.id) else {
+        return false;
+    };
+    let record = &parsed.record;
+    let body: Vec<&str> = [draft.claim, draft.reason]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .collect();
+    // A field that is empty or blank reads back as empty, with an issue of its own.
+    let recheck = draft.recheck.unwrap_or_default();
+    record.topic == draft.topic
+        && record.confidence == draft.confidence
+        && (record.recheck == recheck || recheck.trim().is_empty())
+        && record.body == body.join("\n\n").trim()
+}
+
 /// Creates the record file for `draft` and returns its path relative to the repository
 /// root. Fails when the id is not a slug, the topic is unusable, or the record exists.
-pub(crate) fn create(store: &Store, draft: &Draft, today: Date) -> Result<String, Error> {
+///
+/// Unless the record is a `skeleton`, which is known to be unfinished, it is also not
+/// created when the store would then fail `epistem check`: a required field that is
+/// empty, a record or a store over its size limit. The error lists the findings.
+pub(crate) fn create(
+    store: &Store,
+    draft: &Draft,
+    skeleton: bool,
+    today: Date,
+) -> Result<String, Error> {
     if !is_slug(draft.id) {
         return Err(Error::Invalid(format!(
             "`{}` is not a valid record id: use lowercase letters and digits joined by single hyphens",
@@ -104,9 +129,29 @@ pub(crate) fn create(store: &Store, draft: &Draft, today: Date) -> Result<String
         ));
     }
     let rel_path = record_rel_path(draft.id);
+    let text = template(draft, today);
+    if !reads_back(&text, draft) {
+        return Err(Error::Invalid(format!(
+            "{rel_path} was not created: the record did not read back as it was given"
+        )));
+    }
+    if !skeleton {
+        let before = store.load()?;
+        if before.iter().all(|file| file.file_id != draft.id) {
+            let mut after = before.clone();
+            after.push(RecordFile::from_bytes(draft.id.to_owned(), text.as_bytes()));
+            let errors = check::introduced(store.root(), &before, &after, today)?;
+            if !errors.is_empty() {
+                return Err(check::refusal(
+                    &format!("{rel_path} was not created"),
+                    &errors,
+                ));
+            }
+        }
+    }
     let dir = store.dir();
     fs::create_dir_all(&dir).map_err(|source| Error::Write { path: dir, source })?;
-    let path = store.record_path(draft.id);
+    let path = store.record_path(draft.id)?;
     let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
@@ -114,7 +159,7 @@ pub(crate) fn create(store: &Store, draft: &Draft, today: Date) -> Result<String
         }
         Err(source) => return Err(Error::Write { path, source }),
     };
-    file.write_all(template(draft, today).as_bytes())
+    file.write_all(text.as_bytes())
         .map_err(|source| Error::Write { path, source })?;
     Ok(rel_path)
 }

@@ -4,7 +4,7 @@
 //! under `epistem/.artifacts/` and the generated block in the root `AGENTS.md`.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
@@ -25,6 +25,52 @@ const RECORD_EXTENSION: &str = "md";
 #[derive(Debug)]
 pub(crate) struct Store {
     root: PathBuf,
+}
+
+/// The store's lock, held from before a command reads what it will change until it has
+/// written it back. Dropping it releases the lock.
+#[derive(Debug)]
+pub(crate) struct Lock {
+    _file: fs::File,
+}
+
+/// The name of the lock file in the repository's git directory. It is not in the work
+/// tree, so it is never committed and never shows as untracked.
+const LOCK_FILE: &str = "epistem.lock";
+
+fn no_record(id: &str) -> Error {
+    Error::Invalid(format!(
+        "no record `{id}`: `epistem list` shows the records"
+    ))
+}
+
+/// Replaces the content of the file at `path` in one step, or creates the file.
+///
+/// The new content goes to a temporary file beside the old one, which is then renamed
+/// over it, so another process never reads half a file and a failed write leaves the old
+/// content. The file keeps its permissions. A symbolic link is followed, so the file it
+/// names is replaced and the link stays.
+pub(crate) fn replace_file(path: &Path, text: &str) -> Result<(), Error> {
+    let write_error = |source| Error::Write {
+        path: path.to_path_buf(),
+        source,
+    };
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let Ok(metadata) = fs::metadata(&target) else {
+        return fs::write(&target, text).map_err(write_error);
+    };
+    let dir = target.parent().unwrap_or(Path::new("."));
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".epistem-")
+        .suffix(".tmp")
+        .tempfile_in(dir)
+        .map_err(write_error)?;
+    temporary.write_all(text.as_bytes()).map_err(write_error)?;
+    fs::set_permissions(temporary.path(), metadata.permissions()).map_err(write_error)?;
+    temporary
+        .persist(&target)
+        .map_err(|err| write_error(err.error))?;
+    Ok(())
 }
 
 impl Store {
@@ -53,26 +99,61 @@ impl Store {
         self.root.join(AGENTS_FILE)
     }
 
-    pub(crate) fn record_path(&self, id: &str) -> PathBuf {
-        self.dir().join(format!("{id}.{RECORD_EXTENSION}"))
+    /// The path of the record `id`.
+    ///
+    /// Fails when `id` is not a record id. An id comes from the command line, and one
+    /// such as `../notes/post` would otherwise name a file outside the store. An id with
+    /// an uppercase letter would open the lowercase record on a file system that ignores
+    /// case.
+    pub(crate) fn record_path(&self, id: &str) -> Result<PathBuf, Error> {
+        if record::is_slug(id) {
+            Ok(self.dir().join(format!("{id}.{RECORD_EXTENSION}")))
+        } else {
+            Err(no_record(id))
+        }
+    }
+
+    /// Whether the store has a record `id`.
+    pub(crate) fn has_record(&self, id: &str) -> bool {
+        self.record_path(id).is_ok_and(|path| path.is_file())
     }
 
     /// The text of the record `id`. Fails when there is no such record.
     pub(crate) fn read(&self, id: &str) -> Result<String, Error> {
-        let path = self.record_path(id);
+        let path = self.record_path(id)?;
         match fs::read_to_string(&path) {
             Ok(text) => Ok(text),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Err(Error::Invalid(format!(
-                "no record `{id}`: `epistem list` shows the records"
-            ))),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Err(no_record(id)),
             Err(source) => Err(Error::Read { path, source }),
         }
     }
 
-    /// Replaces the text of the record `id`.
+    /// Replaces the text of the record `id`. See [`replace_file`].
     pub(crate) fn write(&self, id: &str, text: &str) -> Result<(), Error> {
-        let path = self.record_path(id);
-        fs::write(&path, text).map_err(|source| Error::Write { path, source })
+        replace_file(&self.record_path(id)?, text)
+    }
+
+    /// Takes the store's lock, waiting while another epistem process holds it.
+    ///
+    /// Every command that reads a record or the `AGENTS.md` block, changes it, and
+    /// writes it back holds the lock for all three steps. Without it, two commands at
+    /// once would each write back their own change and one would be lost. A command
+    /// takes the lock once: taking it a second time from the same process would wait
+    /// for itself.
+    pub(crate) fn lock(&self) -> Result<Lock, Error> {
+        let path = git::git_path(&self.root, LOCK_FILE)?;
+        let write_error = |source| Error::Write {
+            path: path.clone(),
+            source,
+        };
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(write_error)?;
+        file.lock().map_err(write_error)?;
+        Ok(Lock { _file: file })
     }
 
     /// Every record file in the store, sorted by record id. A store directory that does
@@ -157,7 +238,7 @@ pub(crate) fn id_order(path: &str) -> &str {
 }
 
 /// A record file as found on disk.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct RecordFile {
     /// The file name without its extension. This is the record's identity for the index
     /// and for `record` stems, whatever the `id` field says.
@@ -234,7 +315,7 @@ mod tests {
             "x-ray", "echo", "lima", "oscar", "hotel", "victor",
         ];
         for id in ids {
-            fs::write(store.record_path(id), "").unwrap();
+            fs::write(store.record_path(id).unwrap(), "").unwrap();
         }
         fs::write(store.dir().join("notes.txt"), "").unwrap();
         fs::create_dir(store.dir().join("nested.md")).unwrap();
@@ -262,7 +343,7 @@ mod tests {
         // `-` in ASCII.
         let in_id_order = ["annex", "annex-linux", "annex-switches", "annexed"];
         for id in in_id_order.iter().rev() {
-            fs::write(store.record_path(id), "").unwrap();
+            fs::write(store.record_path(id).unwrap(), "").unwrap();
         }
         let loaded: Vec<String> = store
             .load()
@@ -271,6 +352,52 @@ mod tests {
             .map(|file| file.file_id)
             .collect();
         assert_eq!(loaded, in_id_order);
+    }
+
+    #[test]
+    fn only_a_record_id_gives_a_path() {
+        let store = Store::at(PathBuf::from("/repo"));
+        assert_eq!(
+            store.record_path("batch-limit").unwrap(),
+            PathBuf::from("/repo/epistem/batch-limit.md")
+        );
+        for not_an_id in ["../content/post", "R", "a/b", "", ".", "a.md", "a b"] {
+            let err = store.record_path(not_an_id).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("no record `{not_an_id}`: `epistem list` shows the records")
+            );
+            assert!(!store.has_record(not_an_id));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_replaced_whole_and_keeps_its_mode_and_its_link() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("r.md");
+        // A file that is not there yet is created.
+        replace_file(&file, "first\n").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
+
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        let link = temp.path().join("link.md");
+        std::os::unix::fs::symlink("r.md", &link).unwrap();
+        replace_file(&link, "second\n").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "second\n");
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        // Nothing is left beside the file.
+        let names: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
     }
 
     #[test]

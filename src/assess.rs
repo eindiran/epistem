@@ -7,7 +7,7 @@ use std::io::Write;
 
 use jiff::civil::Date;
 
-use crate::edit::{self, Change, Table};
+use crate::edit::{Change, Table, Written};
 use crate::error::Error;
 use crate::record::Confidence;
 use crate::stem;
@@ -28,7 +28,7 @@ pub(crate) fn assess(
         changes.push(Change::Set {
             table: Table::Record,
             name: "confidence".to_owned(),
-            value: edit::string(confidence.name()),
+            value: Written::Text(confidence.name().to_owned()),
             after: Some("topic"),
         });
     }

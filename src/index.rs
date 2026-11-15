@@ -8,8 +8,9 @@
 use std::fs;
 use std::io;
 
+use crate::edit;
 use crate::error::Error;
-use crate::store::{AGENTS_FILE, RecordFile, STORE_DIR, Store, record_rel_path};
+use crate::store::{AGENTS_FILE, RecordFile, STORE_DIR, Store, record_rel_path, replace_file};
 
 /// The line that opens the block.
 pub(crate) const BEGIN: &str = "<!-- epistem:begin -->";
@@ -143,10 +144,13 @@ pub(crate) fn is_current(text: &str, block: &str) -> Result<bool, String> {
 /// `text` with its block replaced by `block`. A text without a block gets it appended
 /// after a blank line. Everything outside the block is kept as it is.
 pub(crate) fn replace(text: &str, block: &str) -> Result<String, String> {
+    // The block is written with the line ending the file has.
+    let eol = edit::line_ending(text);
+    let block = block.replace('\n', eol);
     Ok(match find(text)? {
         Some((begin, end)) => format!("{}{block}{}", &text[..begin], &text[end..]),
-        None if text.trim().is_empty() => format!("{block}\n"),
-        None => format!("{}\n\n{block}\n", text.trim_end()),
+        None if text.trim().is_empty() => format!("{block}{eol}"),
+        None => format!("{}{eol}{eol}{block}{eol}", text.trim_end()),
     })
 }
 
@@ -176,8 +180,7 @@ pub(crate) fn write(store: &Store) -> Result<Outcome, Error> {
         return Ok(Outcome::Unchanged);
     }
     let after = replace(&before, &block).map_err(Error::Invalid)?;
-    let path = store.agents_path();
-    fs::write(&path, after).map_err(|source| Error::Write { path, source })?;
+    replace_file(&store.agents_path(), &after)?;
     Ok(Outcome::Written)
 }
 
@@ -259,6 +262,21 @@ mod tests {
             format!("# Agents\n\nBuild with make.\n\n{new}\n\n## Style\n\nTabs.\n")
         );
         assert_eq!(current(&replaced).unwrap(), Some(new.as_str()));
+    }
+
+    #[test]
+    fn the_block_takes_the_line_ending_of_the_file() {
+        let block = render(&sample_lines());
+        let windows = "# Agents\r\n\r\nBuild with make.\r\n";
+        let appended = replace(windows, &block).unwrap();
+        assert_eq!(
+            appended,
+            format!("{windows}\r\n{}\r\n", block.replace('\n', "\r\n"))
+        );
+        // Replaced in place, the lines outside the block are left as they are.
+        let replaced = replace(&appended, &render(&[])).unwrap();
+        assert!(!replaced.replace("\r\n", "").contains('\n'), "{replaced:?}");
+        assert_eq!(is_current(&replaced, &render(&[])), Ok(true));
     }
 
     #[test]

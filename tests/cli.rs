@@ -229,6 +229,10 @@ impl Repo {
 
     /// Adds `bytes` as the artifact `capture.bin` of `record` and returns its key.
     fn add_artifact(&self, record: &str, bytes: &[u8]) -> String {
+        // An artifact is evidence for a record that exists.
+        if !self.root.join(format!("epistem/{record}.md")).exists() {
+            self.record(record, "");
+        }
         let source = self.base().join("capture.bin");
         fs::write(&source, bytes).unwrap();
         let run = self.ok(&[
@@ -458,7 +462,8 @@ fn a_cited_key_has_to_match_the_artifact() {
     );
     let missing = repo.epistem(&["check"]);
     assert_eq!(missing.code, 1, "{missing:?}");
-    assert_eq!(missing.checks(), ["artifact-key"]);
+    // The artifact that is there is now cited by no stem.
+    assert_eq!(missing.checks(), ["artifact-uncited", "artifact-key"]);
     assert!(
         missing.stdout.contains("is not in the store"),
         "{missing:?}"
@@ -498,7 +503,8 @@ fn a_file_under_artifacts_that_is_an_ordinary_blob_is_an_error() {
 fn a_symbolic_link_under_artifacts_that_is_not_annexed_is_an_error() {
     let repo = Repo::new();
     repo.ok(&["init"]);
-    repo.add_artifact("sleep-current", b"an annexed capture");
+    let key = repo.add_artifact("sleep-current", b"an annexed capture");
+    repo.record("sleep-current", &artifact_stem(ARTIFACT, &key));
     let link = repo.root.join("epistem/.artifacts/sleep-current/link.bin");
     std::os::unix::fs::symlink("../../../README.md", &link).unwrap();
     repo.git(&["add", "epistem/.artifacts/sleep-current/link.bin"]);
@@ -548,6 +554,7 @@ fn artifact_add_refuses_what_it_cannot_store_as_an_artifact() {
     );
 
     repo.ok(&["init"]);
+    repo.record("sleep-current", "");
     let no_record = repo.epistem(&["artifact", "add", source]);
     assert_eq!(no_record.code, 2, "{no_record:?}");
     assert!(
@@ -597,7 +604,11 @@ fn artifact_add_refuses_what_it_cannot_store_as_an_artifact() {
             .stdout
             .starts_with("artifact = \".artifacts/sleep-current/second.bin\"\n")
     );
-    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    // Both files are artifacts now, and no stem cites either yet.
+    assert_eq!(
+        repo.ok(&["check"]).checks(),
+        ["artifact-uncited", "artifact-uncited"]
+    );
 }
 
 /// A directory holding a `git-annex` that reports `version` and fails on anything else.
@@ -988,6 +999,7 @@ fn artifacts_need_annex_dotfiles() {
 
     repo.git(&["config", "--unset", "annex.dotfiles"]);
     repo.ok(&["init"]);
+    repo.record("sleep-current", "");
     repo.ok(&["artifact", "add", source, "--record", "sleep-current"]);
     assert_eq!(
         repo.git(&["ls-files", "--stage", ARTIFACT_PATH])
@@ -1476,7 +1488,7 @@ fn the_staged_check_reads_cited_files_and_the_block_from_the_index() {
     let staged = repo.epistem(&["check", "--staged"]);
     assert_eq!(
         staged.stdout,
-        "epistem/batch-limit.md: error: stem 1 (source): `src/limits.py` does not exist: quote the file again with `epistem stem refresh batch-limit 1 lines=<n>-<m>` [source-drift]\n\
+        "epistem/batch-limit.md: error: stem 1 (source): `src/limits.py` is in the work tree and not in the index: run `git add src/limits.py` [source-drift]\n\
          1 error, 0 warnings\n"
     );
     repo.git(&["add", "src/limits.py"]);
@@ -1974,6 +1986,7 @@ fn a_source_stem_is_added_by_quoting_lines_of_the_file() {
         "src/orders.py",
         &format!("import re\n    {pattern}\n\ndef parse(text):\n    return ORDER_ID.match(text)\n"),
     );
+    repo.git(&["add", "src/orders.py"]);
     repo.ok(&[
         "new",
         "order-id",
@@ -2128,9 +2141,9 @@ fn a_stem_that_would_be_invalid_is_not_added() {
     assert_eq!(
         missing.stderr,
         "epistem: the stem was not added to epistem/policy.md:\n\
-         stem 1 (message): unknown field `color`\n\
-         stem 1 (message): missing required field `where`\n\
-         stem 1 (message): missing required field `quote`\n"
+         epistem/policy.md: error: stem 1 (message): unknown field `color` [stem-field]\n\
+         epistem/policy.md: error: stem 1 (message): missing required field `where` [stem-field]\n\
+         epistem/policy.md: error: stem 1 (message): missing required field `quote` [stem-field]\n"
     );
     assert_eq!(repo.read("epistem/policy.md"), before);
 
@@ -2753,4 +2766,600 @@ fn a_recheck_that_confirms_the_evidence_does_not_send_the_writer_to_the_body() {
         !confirmed.stdout.contains("The claim in the body"),
         "{confirmed:?}"
     );
+}
+
+/// A store with one complete record `r` and no stems, not yet committed.
+fn store_with_r() -> Repo {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.ok(&[
+        "new",
+        "r",
+        "--topic",
+        "a topic",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+    repo
+}
+
+/// Whether `text` has a line feed that no carriage return precedes.
+fn has_bare_line_feed(text: &str) -> bool {
+    text.replace("\r\n", "").contains('\n')
+}
+
+#[test]
+fn a_record_id_is_never_used_as_a_path() {
+    let repo = store_with_r();
+    let post = "+++\ntitle = \"A post\"\ndate = 2026-01-01\n+++\n\nBody.\n";
+    repo.write("content/post.md", post);
+    let record = repo.read("epistem/r.md");
+
+    let cases: [&[&str]; 6] = [
+        &["assess", "../content/post", "--confidence", "high"],
+        &["stem", "add", "../content/post", "record", "id=r"],
+        &["stem", "refresh", "../content/post"],
+        // On a file system that ignores case, `R.md` would open `r.md`.
+        &["assess", "R"],
+        &["stem", "add", "R", "record", "id=r"],
+        &["stem", "refresh", "R"],
+    ];
+    for arguments in cases {
+        let run = repo.epistem(arguments);
+        assert_eq!(run.code, 2, "{arguments:?}: {run:?}");
+        assert!(
+            run.stderr.contains("no record `")
+                && run.stderr.contains("`epistem list` shows the records"),
+            "{arguments:?}: {run:?}"
+        );
+    }
+    assert_eq!(repo.read("content/post.md"), post);
+    assert_eq!(repo.read("epistem/r.md"), record);
+}
+
+#[test]
+fn stems_added_at_the_same_time_are_all_kept() {
+    let repo = store_with_r();
+    let children: Vec<_> = (0..8)
+        .map(|number| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_epistem"));
+            command
+                .current_dir(&repo.root)
+                .args(["stem", "add", "r", "message"])
+                .arg(format!("who=w{number}"))
+                .arg("where=x")
+                .arg(format!("quote=q{number}"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            repo.isolate(&mut command);
+            command.spawn().unwrap()
+        })
+        .collect();
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let record = repo.read("epistem/r.md");
+    assert_eq!(record.matches("[[stem]]").count(), 8, "{record}");
+    for number in 0..8 {
+        assert!(record.contains(&format!("who = \"w{number}\"")), "{record}");
+    }
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn a_fence_line_inside_a_value_does_not_break_the_record() {
+    let repo = store_with_r();
+    let fences = |path: &str| {
+        repo.read(path)
+            .lines()
+            .filter(|line| line.trim_end() == "+++")
+            .count()
+    };
+
+    let created = repo.epistem(&[
+        "new",
+        "f",
+        "--topic",
+        "t",
+        "--confidence",
+        "low",
+        "--recheck",
+        "run\n+++\nthen",
+        "--claim",
+        "C.",
+        "--reason",
+        "x\n+++\ny",
+    ]);
+    assert_eq!(created.code, 0, "{created:?}");
+    // The two fences, and the line of the reason, which is in the body.
+    assert_eq!(fences("epistem/f.md"), 3);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    let piped = repo.epistem_fed(
+        &repo.root,
+        &["stem", "add", "r", "command", "run=x"],
+        "a\n+++\nb\n",
+    );
+    assert_eq!(piped.code, 0, "{piped:?}");
+    let quoted = repo.epistem(&[
+        "stem",
+        "add",
+        "r",
+        "message",
+        "who=a",
+        "where=b",
+        "quote=x\n+++\ny",
+    ]);
+    assert_eq!(quoted.code, 0, "{quoted:?}");
+    let accepted = repo.epistem_fed(
+        &repo.root,
+        &["stem", "refresh", "r", "1", "--accept"],
+        "c\n+++\nd\n",
+    );
+    assert_eq!(accepted.code, 0, "{accepted:?}");
+    assert_eq!(fences("epistem/r.md"), 2);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    // The values are what was given.
+    let shown = repo.ok(&["show", "r"]).stdout;
+    assert!(shown.contains("output = \"c\\n+++\\nd\\n\""), "{shown}");
+    assert!(shown.contains("quote = \"x\\n+++\\ny\""), "{shown}");
+}
+
+#[test]
+fn a_write_that_would_fail_the_check_is_refused() {
+    let repo = store_with_r();
+    let new = |id: &str, topic: &str, recheck: &str, claim: &str| {
+        let run = repo.epistem(&[
+            "new",
+            id,
+            "--topic",
+            topic,
+            "--confidence",
+            "low",
+            "--recheck",
+            recheck,
+            "--claim",
+            claim,
+        ]);
+        assert!(
+            !repo.root.join(format!("epistem/{id}.md")).exists(),
+            "{id} was written"
+        );
+        assert_eq!(run.code, 2, "{id}: {run:?}");
+        run.stderr
+    };
+    assert!(new("no-claim", "t", "c", "").contains("the body is empty"));
+    assert!(new("no-recheck", "t", "", "C.").contains("`recheck` is empty"));
+    assert!(
+        new("long-topic", &"t".repeat(81), "c", "C.")
+            .contains("`topic` is 81 characters, over the limit of 80")
+    );
+    assert!(new("long-claim", "t", "c", &"c".repeat(5000)).contains("over the limit of 4096"));
+
+    let before = repo.read("epistem/r.md");
+    let agents = repo.read("AGENTS.md");
+    let token = format!("ghp_{}", "a".repeat(36));
+    let piped: [(&[&str], String, &str); 2] = [
+        (
+            &["stem", "add", "r", "command", "run=x"],
+            "o".repeat(5000),
+            "over the limit of 4096",
+        ),
+        (
+            &["stem", "add", "r", "command", "run=x"],
+            format!("token {token}\n"),
+            "looks like a secret",
+        ),
+    ];
+    for (arguments, input, expected) in piped {
+        let run = repo.epistem_fed(&repo.root, arguments, &input);
+        assert_eq!(run.code, 2, "{expected}: {run:?}");
+        assert!(run.stderr.contains(expected), "{run:?}");
+        assert!(!run.stderr.contains(&token), "the secret is not echoed");
+    }
+    let given: [(&[&str], &str); 3] = [
+        (
+            &[
+                "stem",
+                "add",
+                "r",
+                "command",
+                "run=x",
+                "output=o",
+                "observed=2030-01-01",
+            ],
+            "more than a day after today",
+        ),
+        (
+            &["stem", "add", "r", "record", "id=missing"],
+            "record `missing` does not exist",
+        ),
+        (
+            &[
+                "stem",
+                "add",
+                "r",
+                "source",
+                "path=AGENTS.md",
+                "quote=absent text",
+            ],
+            "the quote is not in `AGENTS.md`",
+        ),
+    ];
+    for (arguments, expected) in given {
+        let run = repo.epistem(arguments);
+        assert_eq!(run.code, 2, "{expected}: {run:?}");
+        assert!(run.stderr.contains(expected), "{run:?}");
+    }
+    assert_eq!(repo.read("epistem/r.md"), before, "nothing was written");
+    assert_eq!(repo.read("AGENTS.md"), agents);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    // A draft is a record that is known to be unfinished.
+    repo.ok(&["new", "half", "--topic", "t", "--draft"]);
+    assert_eq!(repo.epistem(&["check"]).code, 1);
+}
+
+#[test]
+fn a_record_past_the_limit_of_the_store_is_refused() {
+    let repo = store_with_r();
+    for number in 1..40 {
+        let id = format!("filler-{number}");
+        repo.write(&format!("epistem/{id}.md"), &record_text(&id, "low", ""));
+    }
+    repo.ok(&["index"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    let run = repo.epistem(&[
+        "new",
+        "one-too-many",
+        "--topic",
+        "t",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert!(
+        run.stderr
+            .contains("the store has 41 records, over the limit of 40"),
+        "{run:?}"
+    );
+    assert!(!repo.root.join("epistem/one-too-many.md").exists());
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn a_source_stem_has_to_cite_a_file_that_a_commit_can_hold() {
+    let repo = store_with_r();
+    // A file that is not tracked yet is fine, and the writer is told to stage it.
+    repo.write("notes.txt", "a fact\n");
+    let added = repo.ok(&["stem", "add", "r", "source", "path=notes.txt", "lines=1"]);
+    assert!(added.stdout.contains("git add notes.txt"), "{added:?}");
+    repo.git(&["add", "epistem", "AGENTS.md"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    let staged = repo.epistem(&["check", "--staged"]);
+    assert_eq!(staged.code, 1, "{staged:?}");
+    assert_eq!(
+        staged.stdout,
+        "epistem/r.md: error: stem 1 (source): `notes.txt` is in the work tree and not in the index: run `git add notes.txt` [source-drift]\n\
+         1 error, 0 warnings\n"
+    );
+    repo.git(&["add", "notes.txt"]);
+    assert_eq!(
+        repo.ok(&["check", "--staged"]).stdout,
+        "0 errors, 0 warnings\n"
+    );
+
+    // Files that no commit can hold are refused.
+    repo.write(".gitignore", "ignored.txt\n");
+    repo.write("ignored.txt", "a fact\n");
+    let outside = repo.base().join("outside.txt");
+    fs::write(&outside, "a fact\n").unwrap();
+    std::os::unix::fs::symlink(&outside, repo.root.join("link.txt")).unwrap();
+    let before = repo.read("epistem/r.md");
+    let cases = [
+        (".git/config", "is inside `.git/`"),
+        ("ignored.txt", "is ignored by git"),
+        ("link.txt", "leads outside the repository"),
+    ];
+    for (path, expected) in cases {
+        let run = repo.epistem(&[
+            "stem",
+            "add",
+            "r",
+            "source",
+            &format!("path={path}"),
+            "lines=1",
+        ]);
+        assert_eq!(run.code, 2, "{path}: {run:?}");
+        assert!(run.stderr.contains(expected), "{path}: {run:?}");
+    }
+    assert_eq!(repo.read("epistem/r.md"), before);
+
+    // Written by hand, they are errors in the check.
+    let stems: String = cases
+        .iter()
+        .map(|(path, _)| source_stem(path, "a fact"))
+        .collect();
+    repo.write("epistem/by-hand.md", &record_text("by-hand", "low", &stems));
+    repo.ok(&["index"]);
+    let run = repo.epistem(&["check"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    for (number, (_, expected)) in cases.iter().enumerate() {
+        assert!(
+            run.stdout.contains(&format!("stem {}", number + 1)) && run.stdout.contains(expected),
+            "{expected}: {run:?}"
+        );
+    }
+}
+
+#[test]
+fn option_values_may_start_with_a_hyphen() {
+    let repo = store_with_r();
+    repo.ok(&[
+        "new",
+        "flags",
+        "--topic",
+        "-j flag of make",
+        "--confidence",
+        "low",
+        "--recheck",
+        "--version prints it",
+        "--claim",
+        "-O2 is the default.",
+        "--reason",
+        "-v shows it.",
+    ]);
+    let record = repo.read("epistem/flags.md");
+    assert!(record.contains("topic = \"-j flag of make\"\n"), "{record}");
+    assert!(
+        record.contains("recheck = \"--version prints it\"\n"),
+        "{record}"
+    );
+    assert!(
+        record.ends_with("\n-O2 is the default.\n\n-v shows it.\n"),
+        "{record}"
+    );
+}
+
+#[test]
+fn a_drifted_digest_is_recorded_again_with_accept_and_not_with_lines() {
+    let repo = store_with_r();
+    repo.write("data.bin", "first");
+    repo.ok(&["stem", "add", "r", "source", "path=data.bin", "sha256=auto"]);
+    repo.commit_all("add the record");
+    repo.write("data.bin", "second\n");
+
+    let check = repo.epistem(&["check"]);
+    assert_eq!(check.code, 1, "{check:?}");
+    assert!(
+        check.stdout.contains(
+            ": record the new digest with `epistem stem refresh r 1 --accept` [source-drift]"
+        ),
+        "{check:?}"
+    );
+    assert!(!check.stdout.contains("lines="), "{check:?}");
+
+    // Quoting lines would add a quote to a stem that holds a digest, of a file that
+    // may not be text.
+    let before = repo.read("epistem/r.md");
+    let lines = repo.epistem(&["stem", "refresh", "r", "1", "lines=1"]);
+    assert_eq!(lines.code, 2, "{lines:?}");
+    assert!(lines.stderr.contains("--accept"), "{lines:?}");
+    assert_eq!(repo.read("epistem/r.md"), before);
+}
+
+#[test]
+fn a_file_with_windows_line_endings_keeps_them() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    let record = record_text("r", "low", &command_stem("batch: 100", "2026-12-01"));
+    repo.write("epistem/r.md", &record.replace('\n', "\r\n"));
+    let agents = repo.read("AGENTS.md");
+    repo.write(
+        "AGENTS.md",
+        &format!("# Agents\n\n{agents}").replace('\n', "\r\n"),
+    );
+    repo.ok(&["index"]);
+    assert!(!has_bare_line_feed(&repo.read("AGENTS.md")));
+
+    repo.ok(&["assess", "r"]);
+    repo.ok(&["stem", "add", "r", "command", "run=x", "output=o"]);
+    let piped = repo.epistem_fed(
+        &repo.root,
+        &["stem", "add", "r", "command", "run=y"],
+        "one\ntwo\n",
+    );
+    assert_eq!(piped.code, 0, "{piped:?}");
+    let refreshed = repo.epistem_fed(
+        &repo.root,
+        &["stem", "refresh", "r", "1", "--accept"],
+        "batch: 50\nwindow: 10\n",
+    );
+    assert_eq!(refreshed.code, 0, "{refreshed:?}");
+    let text = repo.read("epistem/r.md");
+    assert!(!has_bare_line_feed(&text), "{text:?}");
+    assert!(text.contains("assessed = \"2026-11-14\"\r\n"), "{text:?}");
+    assert_eq!(text.matches("[[stem]]\r\n").count(), 3, "{text:?}");
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn the_staged_check_skips_intent_to_add_and_names_unmerged_paths() {
+    let (repo, valid) = committed_store();
+    // `git add -N` records the path and no content. The commit would not hold the file.
+    repo.write("epistem/later.md", &record_text("later", "low", ""));
+    repo.git(&["add", "--intent-to-add", "epistem/later.md"]);
+    assert_eq!(
+        repo.ok(&["check", "--staged"]).stdout,
+        "0 errors, 0 warnings\n"
+    );
+    fs::remove_file(repo.root.join("epistem/later.md")).unwrap();
+    repo.git(&["reset", "--quiet"]);
+
+    // Two branches change the same line of the record, and the merge stops.
+    repo.git(&["switch", "--quiet", "--create", "other"]);
+    repo.write(
+        "epistem/batch-limit.md",
+        &valid.replace("The claim of batch-limit.", "One claim."),
+    );
+    repo.commit_all("one claim");
+    repo.git(&["switch", "--quiet", "main"]);
+    repo.write(
+        "epistem/batch-limit.md",
+        &valid.replace("The claim of batch-limit.", "Another claim."),
+    );
+    repo.commit_all("another claim");
+    let mut merge = Command::new("git");
+    merge
+        .arg("-C")
+        .arg(&repo.root)
+        .args(["merge", "--quiet", "other"]);
+    repo.isolate(&mut merge);
+    assert!(!merge.output().unwrap().status.success(), "the merge stops");
+
+    let run = repo.epistem(&["check", "--staged"]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert_eq!(
+        run.stderr,
+        "epistem: the merge is not resolved for epistem/batch-limit.md: resolve it and stage the result, then run the check again\n"
+    );
+}
+
+#[test]
+fn an_artifact_needs_a_record_and_is_reported_until_a_stem_cites_it() {
+    let repo = store_with_r();
+    let source = repo.base().join("capture.bin");
+    fs::write(&source, b"capture bytes").unwrap();
+    let source = source.to_str().unwrap();
+
+    let ghost = repo.epistem(&["artifact", "add", source, "--record", "ghost"]);
+    assert_eq!(ghost.code, 2, "{ghost:?}");
+    assert!(ghost.stderr.contains("no record `ghost`"), "{ghost:?}");
+    assert!(!repo.root.join("epistem/.artifacts/ghost").exists());
+
+    // Added and not yet cited is a state on the way, so it is a warning.
+    repo.ok(&["artifact", "add", source, "--record", "r"]);
+    let uncited = repo.ok(&["check"]);
+    assert_eq!(
+        uncited.stdout,
+        "epistem/.artifacts/r/capture.bin: warning: no stem cites it: write it into one with `epistem artifact add epistem/.artifacts/r/capture.bin --stem <n>` [artifact-uncited]\n\
+         0 errors, 1 warning\n"
+    );
+    repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "measurement",
+        "instrument=i",
+        "method=m",
+        "value=v",
+        "uncertainty=u",
+        "samples=1",
+        "by=agent",
+    ]);
+    repo.ok(&["artifact", "add", source, "--record", "r", "--stem", "1"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn messages_name_the_actual_problem() {
+    let repo = store_with_r();
+    let empty_name = repo.epistem(&["stem", "add", "r", "command", "=x", "output=o"]);
+    assert_eq!(empty_name.code, 2, "{empty_name:?}");
+    assert!(
+        empty_name.stderr.contains("`=x` has no field name"),
+        "{empty_name:?}"
+    );
+    let provenance = repo.epistem(&[
+        "stem",
+        "add",
+        "r",
+        "command",
+        "run=t",
+        "output=o",
+        "provenance=source",
+    ]);
+    assert_eq!(provenance.code, 2, "{provenance:?}");
+    assert!(
+        provenance.stderr.contains("`provenance` is not a field"),
+        "{provenance:?}"
+    );
+
+    // The store is in the work tree and nothing of it is staged.
+    let nothing_staged = repo.ok(&["check", "--staged"]);
+    assert_eq!(
+        nothing_staged.stdout,
+        "the index holds no store files, so no record is part of the commit: run `git add epistem AGENTS.md`\n"
+    );
+
+    // An annexed file that was unlocked is locked again, not added again.
+    let source = repo.base().join("capture.bin");
+    fs::write(&source, b"capture bytes").unwrap();
+    repo.ok(&["artifact", "add", source.to_str().unwrap(), "--record", "r"]);
+    repo.git(&[
+        "annex",
+        "unlock",
+        "--quiet",
+        "epistem/.artifacts/r/capture.bin",
+    ]);
+    repo.git(&["add", "epistem/.artifacts/r/capture.bin"]);
+    let unlocked = repo.epistem(&["check"]);
+    assert_eq!(unlocked.code, 1, "{unlocked:?}");
+    assert!(
+        unlocked.stdout.contains(
+            "epistem/.artifacts/r/capture.bin: error: an unlocked annexed file: lock it with `git annex lock epistem/.artifacts/r/capture.bin` [artifact-blob]"
+        ),
+        "{unlocked:?}"
+    );
+}
+
+#[test]
+fn an_error_that_is_already_in_the_store_does_not_block_another_write() {
+    let repo = store_with_r();
+    // A record file that is not text, and one with a field left empty.
+    fs::write(
+        repo.root.join("epistem/not-text.md"),
+        b"+++\nid = \"\xff\"\n",
+    )
+    .unwrap();
+    repo.ok(&["new", "half", "--topic", "t", "--draft"]);
+    assert_eq!(repo.epistem(&["check"]).code, 1);
+
+    // Neither is the business of a write to another record.
+    repo.ok(&["stem", "add", "r", "command", "run=x", "output=o"]);
+    repo.ok(&[
+        "new",
+        "another",
+        "--topic",
+        "t",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+    let refreshed = repo.epistem_fed(
+        &repo.root,
+        &["stem", "refresh", "r", "1", "--accept"],
+        "p\n",
+    );
+    assert_eq!(refreshed.code, 0, "{refreshed:?}");
+    // A stem added to the unfinished record is not refused for what the record lacks.
+    repo.ok(&["stem", "add", "half", "command", "run=x", "output=o"]);
 }

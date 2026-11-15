@@ -48,42 +48,20 @@ annex_uuid() {
 # Makes a store in $work/$1 and commits it. With $2 = artifact, its record cites one
 # annexed file.
 make_store() {
-    local dir=$work/$1 stem=""
+    local dir=$work/$1
     quiet git init --quiet --initial-branch=main "$dir"
     cd "$dir"
     # Given a description, so that the default one is recorded only for the clones.
     quiet git annex init origin
     quiet "$epistem" init
+    quiet "$epistem" new demo --topic "a record for the measurement" --confidence low \
+        --recheck "Run the measurement again." --claim "A claim."
     if [[ $2 == artifact ]]; then
         printf 'capture\n' > "$work/capture.bin"
-        stem=$(
-            cat << EOF
-
-[[stem]]
-provenance = "measurement"
-instrument = "none"
-method = "a fixed file"
-value = "one line"
-uncertainty = "none"
-samples = 1
-by = "agent"
-observed = "$(date +%Y-%m-%d)"
-EOF
-            "$epistem" artifact add "$work/capture.bin" --record demo
-        )
+        quiet "$epistem" stem add demo measurement instrument=none method="a fixed file" \
+            value="one line" uncertainty=none samples=1 by=agent
+        quiet "$epistem" artifact add "$work/capture.bin" --record demo --stem 1
     fi
-    cat > epistem/demo.md << EOF
-+++
-id = "demo"
-topic = "a record for the measurement"
-confidence = "low"
-recheck = "Run the measurement again."
-$stem
-+++
-
-A claim.
-EOF
-    quiet "$epistem" index
     quiet git add --all
     quiet git commit --quiet --message store
 }

@@ -110,6 +110,11 @@ pub(crate) fn expired(stem: &Stem, today: Date) -> Option<&str> {
     (date::parse(expires)? < today).then_some(expires)
 }
 
+/// Whether a `source` stem cites its file by `sha256` alone, with no `quote`.
+pub(crate) fn holds_only_a_digest(stem: &Stem) -> bool {
+    stem.text("quote").is_none() && stem.text("sha256").is_some()
+}
+
 /// How to recheck stem `number` of the record `id` with a command, for the end of a line
 /// about it. Empty for a stem that only its writer can recheck.
 pub(crate) fn refresh_hint(id: &str, number: usize, stem: &Stem) -> String {
@@ -117,6 +122,11 @@ pub(crate) fn refresh_hint(id: &str, number: usize, stem: &Stem) -> String {
         Some(Provenance::Command) => format!(
             ": run the command again and pipe its output to `epistem stem refresh {id} {number}`"
         ),
+        // A digest is taken again from the file. Lines of a file that may not be text
+        // are not to be quoted.
+        Some(Provenance::Source) if holds_only_a_digest(stem) => {
+            format!(": record the new digest with `epistem stem refresh {id} {number} --accept`")
+        }
         Some(Provenance::Source) => format!(
             ": quote the file again with `epistem stem refresh {id} {number} lines=<n>-<m>`"
         ),

@@ -277,6 +277,11 @@ epistem check --strict --base "$(git merge-base origin/<branch> HEAD)"
 
 - `--staged` still asks git-annex about the repository, so the artifact checks see
   annexed files as they are there.
+- `--staged` stops with exit code 2 while a path of the store, or a file a `source` stem
+  cites, has an unresolved merge. It names each such path once. Resolve the merge and
+  stage the result first.
+- A `source` stem's file has to be staged with the record. `check --staged` reports a
+  file that is in the work tree and not in the index, with `git add <path>` as the fix.
 - `--agent-hook` waits up to two seconds for the harness to finish writing standard
   input, then goes on as if there were none.
 - `epistem list` outside a git repository is an error. Configure the session-start hook

@@ -9,9 +9,8 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use crate::annex;
-use crate::edit::Change;
+use crate::edit::{self, Change};
 use crate::error::Error;
-use crate::new::toml_string;
 use crate::record::is_slug;
 use crate::state::sha256_hex;
 use crate::stem;
@@ -201,6 +200,14 @@ pub(crate) fn add(
     }
     let place = place(store, file, &source, record)?;
     let record_path = record_rel_path(&place.record_id);
+    // An artifact is evidence for a record. Without the record it would sit in the
+    // store with nothing to say what it shows.
+    if !store.has_record(&place.record_id) {
+        return Err(invalid(format!(
+            "no record `{}`: create it with `epistem new` before adding its artifact",
+            place.record_id
+        )));
+    }
 
     // The record is read before anything is annexed, so that a stem that is not there
     // stops the command while nothing has changed.
@@ -227,8 +234,8 @@ pub(crate) fn add(
     writeln!(
         out,
         "artifact = {}\nkey = {}",
-        toml_string(artifact),
-        toml_string(&key)
+        edit::string(artifact),
+        edit::string(&key)
     )
     .map_err(Error::Output)?;
 

@@ -204,7 +204,7 @@ Field values. `Proposed`.
 | `assessed`, on the record | When present, a date in the same form. `epistem check` rejects one more than one day after today, and one that is before the `observed` of a stem |
 | `samples` | An integer of at least 1 |
 | `sha256` | 64 hexadecimal characters, in either case |
-| `path` | Relative to the repository root, with no `..` component, and not inside the store directory |
+| `path` | Relative to the repository root, with no `..` component, and not inside the store directory. `epistem check` also rejects a path inside `.git/`, a path that git ignores, and a path behind a symbolic link that leaves the repository, since no commit can hold those |
 | `artifact` | Relative to the store directory, under `.artifacts/` |
 | Every other field | A string that is not empty |
 
@@ -440,6 +440,35 @@ The commands that write a record. `Proposed`.
 - A recheck that confirms a record passes `epistem check` with no further edit, since
   dates are not evidence. A recheck that changes the evidence leaves the judgment to
   the writer, and `epistem assess` records it.
+- A command that writes a record runs the checks on what it is about to write and
+  refuses, with exit code 2 and nothing written, when the store would have an error it
+  does not have now: a missing or invalid field, a quote that is not in its file, a
+  premise that does not exist, a secret, a record or a store over budget. The message
+  lists the findings as `epistem check` prints them, and a secret is named by its line
+  and kind only. An error that was there before does not block an unrelated edit.
+  `confidence-outdated` does not block either: new evidence is newer than the judgment
+  by its nature, and the command says to judge the confidence again. `epistem new
+  --draft` skips this, since a draft is unfinished by intent. `epistem new` also reads
+  back what it is about to write and refuses a record that does not hold what was given.
+- A record id is checked in every command that takes one. An id comes from the command
+  line, and one such as `../notes/post` would otherwise be joined into a path outside
+  the store. An id with an uppercase letter would open the lowercase record on a file
+  system that ignores case.
+- Commands that change a record or the block take one lock for the whole store, a file
+  in the git directory, and hold it from before they read until after they write. Two
+  commands at once would otherwise each write back their own change and lose the
+  other's. Output for a `command` stem is read from standard input before the lock is
+  taken, since the command that prints it can run for a long time. A file is replaced by
+  writing a temporary file beside it and renaming that over it.
+- A value with a line that is exactly the front matter fence is written on one line
+  with `\n` escapes, so that no line of the file ends the front matter early. A file
+  with Windows line endings keeps them: every line a command adds ends the same way,
+  and text of several lines is written on one line there as well.
+- `epistem artifact add` requires the record to exist. An artifact is evidence for a
+  record, and without one it would sit in the store with nothing to say what it shows.
+- A stem that cites its file by `sha256` alone is rechecked with `--accept`, which
+  records the new digest, and `lines=` is refused for it: the writer chose not to quote
+  the file, which may not be text.
 - These commands change the front matter in place: a value is replaced where it stands
   and a new field or stem is added as new lines. Comments, field order, and the rest of
   the file stay. The result is parsed before it is saved, and a layout the edit did not
@@ -472,6 +501,13 @@ The commands that write a record. `Proposed`.
   `run` with an ellipsis in it.
 
 How `epistem check` behaves where hooks run it. `Proposed`.
+
+- In a staged run, a `source` stem whose file is in the work tree and not in the index
+  is reported with the fix, `git add <path>`. A path whose merge is not resolved has no
+  staged version to read, so the run stops with exit code 2 and names each such path
+  once. A path added with `git add --intent-to-add` is left out, as the commit leaves it
+  out. When the store is in the work tree and none of it is staged, the run says so,
+  names `git add epistem AGENTS.md`, and exits with 0.
 
 - A commit records the git index. `--staged` checks that, so an unstaged fix does not
   hide a broken record that is staged, and an untracked draft does not fail a commit it
@@ -506,6 +542,7 @@ Checks made by `epistem check`. The name is printed with each finding.
 | A cited key does not match its file, or the cited file is not an annexed artifact | `artifact-key` | Error | Decided |
 | git-annex is older than 10.20261026 | `annex-version` | Error | Decided |
 | An artifact has no known copy | `artifact-copies` | Warning | Decided |
+| No stem cites an artifact | `artifact-uncited` | Warning | Proposed |
 | A file under `.artifacts/` is tracked as an ordinary blob, or as anything other than a locked annexed file | `artifact-blob` | Error | Proposed |
 | A required field for a stem's provenance is missing, or a stem field is invalid | `stem-field` | Error | Proposed |
 | A `source` stem's quote is not in its file, or its hash differs | `source-drift` | Error | Proposed |

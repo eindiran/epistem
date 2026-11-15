@@ -8,12 +8,12 @@
 //! [`Change::apply`] parses what it produced and refuses to return anything that does not
 //! hold what the caller meant to write.
 
+use std::fmt::Write as _;
 use std::ops::Range;
 
 use toml::de::{DeTable, DeValue};
 
-use crate::new::toml_string;
-use crate::record::{self, Parsed, Record};
+use crate::record::{self, FENCE, Parsed, Record};
 
 /// Which table of the front matter a field is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,30 +24,88 @@ pub(crate) enum Table {
     Stem(usize),
 }
 
+/// A TOML basic string on one line that holds `text`, with an escape for every character
+/// that cannot stand in one as it is.
+fn basic(text: &str) -> String {
+    let mut source = String::with_capacity(text.len() + 2);
+    source.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => source.push_str("\\\""),
+            '\\' => source.push_str("\\\\"),
+            '\n' => source.push_str("\\n"),
+            '\r' => source.push_str("\\r"),
+            '\t' => source.push_str("\\t"),
+            control if control.is_control() => {
+                // Writing to a String cannot fail.
+                let _ = write!(source, "\\u{:04X}", u32::from(control));
+            }
+            other => source.push(other),
+        }
+    }
+    source.push('"');
+    source
+}
+
 /// TOML source text for the string `text`, in the form that is easiest to read back.
 ///
 /// Text with a quote or a backslash goes in a literal string, where neither needs an
 /// escape, and text of several lines goes in a multi-line literal string. A literal string
 /// cannot hold everything: an apostrophe on one line, `'''` or a final apostrophe over
 /// several, and control characters need a basic string with escapes.
-pub(crate) fn string(text: &str) -> String {
+///
+/// Text of several lines is written on one line, with `\n` escapes, in two cases. With
+/// `one_line`, which a file with Windows line endings asks for, since the lines of a
+/// multi-line string would end the other way. And when a line of the text is the front
+/// matter fence, which would end the front matter where it stands.
+fn render(text: &str, one_line: bool) -> String {
     let printable = |character: char| !character.is_control() || character == '\t';
     if !text.contains('\n') {
         let needs_escapes = text.contains('"') || text.contains('\\');
         if needs_escapes && !text.contains('\'') && text.chars().all(printable) {
             return format!("'{text}'");
         }
-        return toml_string(text);
+        return basic(text);
     }
     let fits = text
         .chars()
         .all(|character| printable(character) || character == '\n');
-    if fits && !text.contains("'''") && !text.ends_with('\'') {
+    let has_fence = text.lines().any(|line| line.trim_end() == FENCE);
+    if fits && !one_line && !has_fence && !text.contains("'''") && !text.ends_with('\'') {
         // A newline directly after the opening quotes is not part of the string.
         format!("'''\n{text}'''")
     } else {
-        toml_string(text)
+        basic(text)
     }
+}
+
+/// TOML source text for the string `text` in a file with Unix line endings. See
+/// [`render`].
+pub(crate) fn string(text: &str) -> String {
+    render(text, false)
+}
+
+/// A value to write into a record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Written {
+    /// A string, written in the form that suits the text and the file.
+    Text(String),
+    /// TOML source text that is written as it is, such as an integer.
+    Bare(String),
+}
+
+impl Written {
+    fn source(&self, one_line: bool) -> String {
+        match self {
+            Self::Text(text) => render(text, one_line),
+            Self::Bare(source) => source.clone(),
+        }
+    }
+}
+
+/// The line ending of a file: Windows when it has one, Unix otherwise.
+pub(crate) fn line_ending(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
 /// The fields of `table` in a parsed front matter.
@@ -94,9 +152,11 @@ fn set(
     text: &str,
     table: Table,
     name: &str,
-    value: &str,
+    value: &Written,
     after: Option<&str>,
 ) -> Result<String, String> {
+    let eol = line_ending(text);
+    let value = value.source(eol != "\n");
     let (range, front) = front_matter(text)?;
     let root = DeTable::parse(front).map_err(|err| err.message().to_owned())?;
     let fields = fields(root.get_ref(), table)?;
@@ -126,27 +186,28 @@ fn set(
         },
     };
     Ok(format!(
-        "{}{name} = {value}\n{}",
+        "{}{name} = {value}{eol}{}",
         &text[..position],
         &text[position..]
     ))
 }
 
 /// `text` with a stem appended to the front matter. `fields` are the stem's field names
-/// and the TOML source text of their values, in the order to write them.
-fn append_stem(text: &str, fields: &[(String, String)]) -> Result<String, String> {
+/// and values, in the order to write them.
+fn append_stem(text: &str, fields: &[(String, Written)]) -> Result<String, String> {
+    let eol = line_ending(text);
     let (range, front) = front_matter(text)?;
-    let gap = if front.is_empty() || front.ends_with("\n\n") {
+    let gap = if front.is_empty() || front.ends_with(&format!("{eol}{eol}")) {
         ""
     } else {
-        "\n"
+        eol
     };
     let lines: Vec<String> = fields
         .iter()
-        .map(|(name, value)| format!("{name} = {value}\n"))
+        .map(|(name, value)| format!("{name} = {}{eol}", value.source(eol != "\n")))
         .collect();
     Ok(format!(
-        "{}{gap}[[stem]]\n{}{}",
+        "{}{gap}[[stem]]{eol}{}{}",
         &text[..range.end],
         lines.concat(),
         &text[range.end..]
@@ -156,16 +217,16 @@ fn append_stem(text: &str, fields: &[(String, String)]) -> Result<String, String
 /// One edit to a record file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
-    /// Set a field to a value given as TOML source text. `after` names the record field
-    /// that a new record field is written below.
+    /// Set a field. `after` names the record field that a new record field is written
+    /// below.
     Set {
         table: Table,
         name: String,
-        value: String,
+        value: Written,
         after: Option<&'static str>,
     },
-    /// Append a stem with these fields and TOML source values, in this order.
-    AppendStem(Vec<(String, String)>),
+    /// Append a stem with these fields, in this order.
+    AppendStem(Vec<(String, Written)>),
 }
 
 impl Change {
@@ -174,7 +235,7 @@ impl Change {
         Self::Set {
             table: Table::Stem(number),
             name: name.to_owned(),
-            value: string(text),
+            value: Written::Text(text.to_owned()),
             after: None,
         }
     }
@@ -185,7 +246,7 @@ impl Change {
         Self::Set {
             table: Table::Record,
             name: name.to_owned(),
-            value: string(text),
+            value: Written::Text(text.to_owned()),
             after: Some(after),
         }
     }
@@ -257,6 +318,10 @@ mod tests {
         \n\
         A claim with id = \"r\" in its body.\n";
 
+    fn text(value: &str) -> Written {
+        Written::Text(value.to_owned())
+    }
+
     fn read_back(source: &str) -> String {
         let table: toml::Table = format!("v = {source}").parse().unwrap();
         table["v"].as_str().unwrap().to_owned()
@@ -293,14 +358,61 @@ mod tests {
     }
 
     #[test]
+    fn text_with_a_fence_line_is_written_on_one_line() {
+        // As a multi-line string, the second line would end the front matter.
+        assert_eq!(string("a\n+++\nb\n"), "\"a\\n+++\\nb\\n\"");
+        assert_eq!(string("a\n+++  \nb\n"), "\"a\\n+++  \\nb\\n\"");
+        // A line that only holds a fence further in is not one.
+        assert_eq!(string("a\n +++\nb\n"), "'''\na\n +++\nb\n'''");
+        assert_eq!(string("a\n++++\nb\n"), "'''\na\n++++\nb\n'''");
+        assert_eq!(read_back(&string("a\n+++\nb\n")), "a\n+++\nb\n");
+    }
+
+    #[test]
+    fn edits_follow_the_line_ending_of_the_file() {
+        let windows = RECORD.replace('\n', "\r\n");
+        assert_eq!(line_ending(&windows), "\r\n");
+        assert_eq!(line_ending(RECORD), "\n");
+        let has_bare_line_feed = |text: &str| text.replace("\r\n", "").contains('\n');
+
+        let edited = set(
+            &windows,
+            Table::Record,
+            "assessed",
+            &text("2026-11-14"),
+            Some("confidence"),
+        )
+        .unwrap();
+        assert!(
+            edited.contains("confidence = \"low\"\r\nassessed = \"2026-11-14\"\r\nrecheck"),
+            "{edited:?}"
+        );
+        // Text of several lines is written on one, so that no line ends the other way.
+        let fields = [
+            ("provenance".to_owned(), text("command")),
+            ("output".to_owned(), text("one\ntwo\n")),
+        ];
+        let appended = append_stem(&windows, &fields).unwrap();
+        assert!(!has_bare_line_feed(&appended), "{appended:?}");
+        assert!(
+            appended.contains(
+                "id = \"other\"\r\n\r\n[[stem]]\r\nprovenance = \"command\"\r\noutput = \"one\\ntwo\\n\"\r\n+++\r\n"
+            ),
+            "{appended:?}"
+        );
+        let replaced = set(&windows, Table::Stem(1), "run", &text("a\nb"), None).unwrap();
+        assert!(!has_bare_line_feed(&replaced), "{replaced:?}");
+    }
+
+    #[test]
     fn a_value_is_replaced_where_it_stands() {
-        let edited = set(RECORD, Table::Record, "confidence", "\"high\"", None).unwrap();
+        let edited = set(RECORD, Table::Record, "confidence", &text("high"), None).unwrap();
         assert_eq!(
             edited,
             RECORD.replace("confidence = \"low\"", "confidence = \"high\"")
         );
         // A value over several lines, and one followed by a comment.
-        let edited = set(RECORD, Table::Stem(1), "output", "\"batch: 80\"", None).unwrap();
+        let edited = set(RECORD, Table::Stem(1), "output", &text("batch: 80"), None).unwrap();
         assert_eq!(
             edited,
             RECORD.replace(
@@ -308,7 +420,14 @@ mod tests {
                 "output = \"batch: 80\""
             )
         );
-        let edited = set(RECORD, Table::Stem(1), "observed", "\"2026-11-14\"", None).unwrap();
+        let edited = set(
+            RECORD,
+            Table::Stem(1),
+            "observed",
+            &text("2026-11-14"),
+            None,
+        )
+        .unwrap();
         assert_eq!(
             edited,
             RECORD.replace(
@@ -317,7 +436,7 @@ mod tests {
             )
         );
         // The same name in another table is left alone.
-        let edited = set(RECORD, Table::Stem(2), "id", "\"else\"", None).unwrap();
+        let edited = set(RECORD, Table::Stem(2), "id", &text("else"), None).unwrap();
         assert_eq!(edited, RECORD.replace("id = \"other\"", "id = \"else\""));
     }
 
@@ -327,7 +446,7 @@ mod tests {
             RECORD,
             Table::Record,
             "assessed",
-            "\"2026-11-14\"",
+            &text("2026-11-14"),
             Some("confidence"),
         )
         .unwrap();
@@ -343,13 +462,13 @@ mod tests {
             RECORD,
             Table::Record,
             "assessed",
-            "\"2026-11-14\"",
+            &text("2026-11-14"),
             Some("gone"),
         )
         .unwrap();
         assert!(edited.starts_with("+++\nassessed = \"2026-11-14\"\nid = \"r\"\n"));
         // In a stem it follows the stem's last field, before the next stem.
-        let edited = set(RECORD, Table::Stem(1), "key", "\"K\"", None).unwrap();
+        let edited = set(RECORD, Table::Stem(1), "key", &text("K"), None).unwrap();
         assert_eq!(
             edited,
             RECORD.replace(
@@ -357,7 +476,14 @@ mod tests {
                 "expires = \"2026-12-01\"\nkey = \"K\"\n"
             )
         );
-        let edited = set(RECORD, Table::Stem(2), "observed", "\"2026-11-14\"", None).unwrap();
+        let edited = set(
+            RECORD,
+            Table::Stem(2),
+            "observed",
+            &text("2026-11-14"),
+            None,
+        )
+        .unwrap();
         assert_eq!(
             edited,
             RECORD.replace(
@@ -371,13 +497,13 @@ mod tests {
     fn a_stem_that_is_not_there_cannot_be_edited() {
         for number in [0, 3] {
             assert_eq!(
-                set(RECORD, Table::Stem(number), "key", "\"K\"", None),
+                set(RECORD, Table::Stem(number), "key", &text("K"), None),
                 Err(format!("the record has no stem {number}"))
             );
         }
         let without = "+++\nid = \"r\"\n+++\n\nA claim.\n";
         assert_eq!(
-            set(without, Table::Stem(1), "key", "\"K\"", None),
+            set(without, Table::Stem(1), "key", &text("K"), None),
             Err("the record has no stem 1".to_owned())
         );
     }
@@ -385,8 +511,8 @@ mod tests {
     #[test]
     fn a_stem_is_appended_after_a_blank_line() {
         let fields = [
-            ("provenance".to_owned(), "\"source\"".to_owned()),
-            ("path".to_owned(), "\"src/a.rs\"".to_owned()),
+            ("provenance".to_owned(), text("source")),
+            ("path".to_owned(), text("src/a.rs")),
         ];
         let edited = append_stem(RECORD, &fields).unwrap();
         assert_eq!(

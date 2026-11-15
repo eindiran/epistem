@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs;
 use std::path::Path;
 
 use jiff::civil::Date;
@@ -102,6 +103,7 @@ pub(crate) const ARTIFACT_KEY: &str = "artifact-key";
 pub(crate) const ARTIFACT_COPIES: &str = "artifact-copies";
 pub(crate) const CONFIDENCE_UNCHANGED: &str = "confidence-unchanged";
 pub(crate) const CONFIDENCE_OUTDATED: &str = "confidence-outdated";
+pub(crate) const ARTIFACT_UNCITED: &str = "artifact-uncited";
 
 /// The revision that stems are compared against when `--base` is not given.
 const DEFAULT_BASE: &str = "HEAD";
@@ -118,12 +120,20 @@ pub(crate) struct Options<'a> {
     pub(crate) staged: bool,
 }
 
+/// What a run of the checks found.
+#[derive(Debug)]
+pub(crate) enum Outcome {
+    /// The repository has no store: no store directory and no epistem block in
+    /// `AGENTS.md`. A hook that runs in every repository has nothing to report.
+    NoStore,
+    /// A staged run in a repository whose store is in the work tree and not in the
+    /// index, so that a commit would hold none of it.
+    NothingStaged,
+    Findings(Vec<Finding>),
+}
+
 /// Runs every check on the store of `repo`.
-///
-/// Returns `None` when the repository has no store: no store directory and no epistem
-/// block in `AGENTS.md`. A hook that runs in every repository then has nothing to
-/// report.
-pub(crate) fn run(repo: &Store, options: Options) -> Result<Option<Vec<Finding>>, Error> {
+pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     let Options {
         today,
         base,
@@ -139,7 +149,11 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Option<Vec<Finding>>
     let content = snapshot.as_ref().map_or(repo, Snapshot::store);
     let agents = index::read_agents(content)?;
     if !content.dir().is_dir() && index::current(&agents) == Ok(None) {
-        return Ok(None);
+        return Ok(if staged && repo.dir().is_dir() {
+            Outcome::NothingStaged
+        } else {
+            Outcome::NoStore
+        });
     }
     let files = content.load()?;
     if let Some(snapshot) = &snapshot {
@@ -149,21 +163,142 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Option<Vec<Finding>>
             .collect();
         snapshot.add(&cited)?;
     }
-    let mut findings = format(&files);
+    let reading = Reading {
+        root: content.root(),
+        repo: repo.root(),
+        staged,
+        hints: true,
+    };
+    let artifacts_dir = format!("{STORE_DIR}/{ARTIFACTS_DIR}");
+    let tracked = git::tracked(repo.root(), &[&artifacts_dir])?;
+    let mut findings = content_findings(&reading, &files, today)?;
     findings.extend(misplaced(content)?);
-    findings.extend(observations(&files, today));
-    findings.extend(assessments(&files, today));
-    findings.extend(sources(content.root(), &files));
-    findings.extend(premises(&files));
-    findings.extend(expiry(&files, today));
-    findings.extend(secret_scan(&files));
-    findings.extend(budget(&files));
     findings.extend(index_block(&files, &agents));
-    findings.extend(artifacts(repo.root(), &files)?);
+    findings.extend(artifacts(repo.root(), &tracked, &files)?);
     findings.extend(confidence(repo.root(), &files, base, staged)?);
     // Stable, so one record's findings stay in the order the checks ran.
     findings.sort_by(|a, b| id_order(&a.location).cmp(id_order(&b.location)));
-    Ok(Some(findings))
+    Ok(Outcome::Findings(findings))
+}
+
+/// Where the checks of the records read the files that stems cite.
+#[derive(Debug, Clone, Copy)]
+struct Reading<'a> {
+    /// The directory that cited paths are read under: the repository root, or the copy
+    /// of the index for a staged run.
+    root: &'a Path,
+    /// The repository root, where git is asked about a path.
+    repo: &'a Path,
+    /// Whether `root` holds the index and not the work tree.
+    staged: bool,
+    /// Whether a finding about a stale stem ends with the command that rechecks it.
+    hints: bool,
+}
+
+/// The findings of the checks that read the records and the files they cite. They need
+/// no history, no `AGENTS.md`, and no git-annex, so a command that is about to write a
+/// record can run them on what it would write.
+fn content_findings(
+    reading: &Reading,
+    files: &[RecordFile],
+    today: Date,
+) -> Result<Vec<Finding>, Error> {
+    let mut findings = format(files);
+    findings.extend(observations(files, today));
+    findings.extend(assessments(files, today));
+    findings.extend(uncommittable(reading.repo, files)?);
+    findings.extend(sources(reading, files));
+    findings.extend(premises(files));
+    findings.extend(expiry(files, today));
+    findings.extend(secret_scan(files));
+    findings.extend(budget(files));
+    Ok(findings)
+}
+
+/// The errors that the store would have with the records `after` and does not have with
+/// the records `before`, in the work tree of the repository at `root`.
+///
+/// A command that writes a record refuses when this is not empty, so that it never
+/// reports success and leaves a store that fails the check. An error that was there
+/// before is not the command's to refuse over.
+pub(crate) fn introduced(
+    root: &Path,
+    before: &[RecordFile],
+    after: &[RecordFile],
+    today: Date,
+) -> Result<Vec<Finding>, Error> {
+    let reading = Reading {
+        root,
+        repo: root,
+        staged: false,
+        // A stem that is not written yet has no number to refresh.
+        hints: false,
+    };
+    let old = content_findings(&reading, before, today)?;
+    Ok(content_findings(&reading, after, today)?
+        .into_iter()
+        // New evidence is newer than the judgment by its nature. The command that
+        // records it says to judge the confidence again, which `assess` then dates.
+        .filter(|finding| finding.check != CONFIDENCE_OUTDATED)
+        .filter(|finding| finding.severity == Severity::Error && !old.contains(finding))
+        .collect())
+}
+
+/// The error for a write that was refused: what was not done, then the findings that
+/// the write would have caused, as `epistem check` prints them.
+pub(crate) fn refusal(what: &str, findings: &[Finding]) -> Error {
+    let lines: Vec<String> = findings.iter().map(ToString::to_string).collect();
+    Error::Invalid(format!("{what}:\n{}", lines.join("\n")))
+}
+
+/// Why no commit can hold the file at `path`, which is relative to the repository root:
+/// it is inside the git directory, or git ignores it, or a symbolic link on the way to
+/// it leaves the repository. `None` for a file that can be committed, and for one that
+/// does not exist.
+pub(crate) fn uncommittable_reason(root: &Path, path: &str) -> Result<Option<String>, Error> {
+    if Path::new(path)
+        .components()
+        .next()
+        .is_some_and(|first| first.as_os_str() == ".git")
+    {
+        return Ok(Some(format!(
+            "`{path}` is inside `.git/`, which no commit holds"
+        )));
+    }
+    if let (Ok(real_root), Ok(real)) = (root.canonicalize(), root.join(path).canonicalize())
+        && !real.starts_with(&real_root)
+    {
+        return Ok(Some(format!(
+            "`{path}` leads outside the repository through a symbolic link"
+        )));
+    }
+    if git::is_ignored(root, path)? {
+        return Ok(Some(format!(
+            "`{path}` is ignored by git, so no commit can hold it"
+        )));
+    }
+    Ok(None)
+}
+
+/// `source` stems that cite a file no commit can hold. See [`uncommittable_reason`].
+fn uncommittable(root: &Path, files: &[RecordFile]) -> Result<Vec<Finding>, Error> {
+    let mut findings = Vec::new();
+    for (file, label, stem) in stems(files) {
+        if stem.provenance != Some(Provenance::Source) {
+            continue;
+        }
+        let Some(path) = stem.text("path") else {
+            continue;
+        };
+        if let Some(reason) = uncommittable_reason(root, path)? {
+            findings.push(Finding::error(
+                STEM_FIELD,
+                file.rel_path(),
+                format!("{label}: {reason}"),
+            ));
+        }
+    }
+    Ok(findings)
 }
 
 /// The stems of every readable record, with the record's file and each stem's number,
@@ -207,23 +342,43 @@ fn format(files: &[RecordFile]) -> Vec<Finding> {
 }
 
 /// `source` stems whose quote is gone from the file or whose hash differs.
-fn sources(root: &Path, files: &[RecordFile]) -> Vec<Finding> {
-    numbered(files)
-        .filter(|(_, _, stem)| stem.provenance == Some(Provenance::Source))
-        .flat_map(|(file, number, stem)| {
-            let label = stem.label(number - 1);
-            let hint = state::refresh_hint(&file.file_id, number, stem);
-            state::source_drift(root, stem)
-                .into_iter()
-                .map(move |drift| {
-                    Finding::error(
-                        SOURCE_DRIFT,
-                        file.rel_path(),
-                        format!("{label}: {drift}{hint}"),
-                    )
-                })
-        })
-        .collect()
+fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (file, number, stem) in numbered(files) {
+        if stem.provenance != Some(Provenance::Source) {
+            continue;
+        }
+        let label = stem.label(number - 1);
+        // A file that is in the work tree and was not staged is missing from the
+        // commit. Quoting it again would change nothing: it has to be added.
+        if let Some(path) = stem.text("path")
+            && reading.staged
+            && fs::symlink_metadata(reading.root.join(path)).is_err()
+            && fs::symlink_metadata(reading.repo.join(path)).is_ok()
+        {
+            findings.push(Finding::error(
+                SOURCE_DRIFT,
+                file.rel_path(),
+                format!(
+                    "{label}: `{path}` is in the work tree and not in the index: run `git add {path}`"
+                ),
+            ));
+            continue;
+        }
+        let hint = if reading.hints {
+            state::refresh_hint(&file.file_id, number, stem)
+        } else {
+            String::new()
+        };
+        for drift in state::source_drift(reading.root, stem) {
+            findings.push(Finding::error(
+                SOURCE_DRIFT,
+                file.rel_path(),
+                format!("{label}: {drift}{hint}"),
+            ));
+        }
+    }
+    findings
 }
 
 /// `record` stems that name a record that does not exist.
@@ -442,9 +597,12 @@ fn citations(files: &[RecordFile]) -> Vec<Citation<'_>> {
 
 /// The git-annex version, files under `.artifacts/` that are not annexed, cited keys
 /// that do not match, and artifacts with no known copy.
-fn artifacts(root: &Path, files: &[RecordFile]) -> Result<Vec<Finding>, Error> {
+fn artifacts(
+    root: &Path,
+    tracked: &[git::Tracked],
+    files: &[RecordFile],
+) -> Result<Vec<Finding>, Error> {
     let artifacts_dir = format!("{STORE_DIR}/{ARTIFACTS_DIR}");
-    let tracked = git::tracked(root, &[&artifacts_dir])?;
     let cited = citations(files);
     match annex::probe(root)? {
         Availability::Usable => {}
@@ -480,19 +638,26 @@ fn artifacts(root: &Path, files: &[RecordFile]) -> Result<Vec<Finding>, Error> {
         .collect();
 
     let mut findings = Vec::new();
-    for file in &tracked {
+    for file in tracked {
         let message = if file.mode != git::SYMLINK_MODE {
-            "tracked as an ordinary file and not a locked annexed file: remove it from git and add it with `epistem artifact add`"
+            // An unlocked annexed file is staged as a small text file that names the
+            // content. It is already in the annex and only has to be locked again.
+            let staged = git::file_at(root, "", &file.path)?.unwrap_or_default();
+            if staged.starts_with(ANNEX_POINTER) {
+                format!(
+                    "an unlocked annexed file: lock it with `git annex lock {}`",
+                    file.path
+                )
+            } else {
+                "tracked as an ordinary file and not a locked annexed file: remove it from git and add it with `epistem artifact add`".to_owned()
+            }
         } else if !located.contains_key(file.path.as_str()) {
             "a symbolic link that git-annex does not know: add artifacts with `epistem artifact add`"
+                .to_owned()
         } else {
             continue;
         };
-        findings.push(Finding::error(
-            ARTIFACT_BLOB,
-            &file.path,
-            message.to_owned(),
-        ));
+        findings.push(Finding::error(ARTIFACT_BLOB, &file.path, message));
     }
     for (path, file) in &located {
         if file.copies == 0 {
@@ -500,6 +665,19 @@ fn artifacts(root: &Path, files: &[RecordFile]) -> Result<Vec<Finding>, Error> {
                 ARTIFACT_COPIES,
                 *path,
                 "no repository is known to hold its content".to_owned(),
+            ));
+        }
+    }
+    // An artifact is added before a stem names it, so every artifact passes through
+    // this state, and it is a warning.
+    for path in located.keys() {
+        if !cited.iter().any(|citation| citation.path == *path) {
+            findings.push(Finding::warning(
+                ARTIFACT_UNCITED,
+                *path,
+                format!(
+                    "no stem cites it: write it into one with `epistem artifact add {path} --stem <n>`"
+                ),
             ));
         }
     }
@@ -530,6 +708,9 @@ fn artifacts(root: &Path, files: &[RecordFile]) -> Result<Vec<Finding>, Error> {
     }
     Ok(findings)
 }
+
+/// How the staged content of an unlocked annexed file starts.
+const ANNEX_POINTER: &str = "/annex/objects/";
 
 /// Whether two lists of stems hold different evidence. The order of the stems is not
 /// evidence, and neither are the dates: a recheck that finds the same output or the same
@@ -666,8 +847,14 @@ mod tests {
             record("current", "t", &stem("MAX_BATCH = 50"), "A claim."),
             record("stale", "t", &stem("MAX_BATCH = 100"), "A claim."),
         ];
+        let reading = Reading {
+            root: dir.path(),
+            repo: dir.path(),
+            staged: false,
+            hints: true,
+        };
         assert_eq!(
-            summary(&sources(dir.path(), &files)),
+            summary(&sources(&reading, &files)),
             [
                 "epistem/stale.md: error: stem 1 (source): the quote is not in `limits.py`: quote the file again with `epistem stem refresh stale 1 lines=<n>-<m>` [source-drift]"
             ]

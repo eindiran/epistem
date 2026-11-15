@@ -57,13 +57,13 @@ enum Command {
         /// The record id: lowercase letters and digits joined by hyphens
         id: String,
         /// What the record is about, in one line. It is the record's line in the index
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         topic: String,
         /// How sure you are that the claim is true today
         #[arg(long, value_enum, required_unless_present = "draft")]
         confidence: Option<Confidence>,
         /// A command or procedure that would confirm or refute the claim
-        #[arg(long, required_unless_present = "draft")]
+        #[arg(long, required_unless_present = "draft", allow_hyphen_values = true)]
         recheck: Option<String>,
         /// With `--draft`, add a stem of this provenance with empty fields. Repeat for
         /// several stems. `epistem stem add` writes a filled-in stem
@@ -76,10 +76,10 @@ enum Command {
         stems: Vec<Provenance>,
         /// The one claim the record states, written as the first paragraph of the body.
         /// A second finding gets a second record
-        #[arg(long, required_unless_present = "draft")]
+        #[arg(long, required_unless_present = "draft", allow_hyphen_values = true)]
         claim: Option<String>,
         /// The reason for the confidence: the paragraph after the claim
-        #[arg(long, requires = "claim")]
+        #[arg(long, requires = "claim", allow_hyphen_values = true)]
         reason: Option<String>,
         /// Write a skeleton to fill in by hand: fields that are not given are left
         /// empty, and `epistem check` reports each one until it is filled in
@@ -272,7 +272,10 @@ fn discover(cli: &Cli) -> Result<Store, Error> {
 fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
     let store = discover(cli)?;
     match &cli.command {
-        Command::Init => init::init(&store, out)?,
+        Command::Init => {
+            let _lock = store.lock()?;
+            init::init(&store, out)?;
+        }
         Command::New {
             id,
             topic,
@@ -296,10 +299,12 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
         }
         Command::Stem { command } => return stem_command(&store, command, out),
         Command::Assess { id, confidence } => {
+            let _lock = store.lock()?;
             assess::assess(&store, id, *confidence, date::today()?, out)?;
         }
         Command::Check(args) => return check(&store, args, out),
         Command::Index => {
+            let _lock = store.lock()?;
             let message = match index::write(&store)? {
                 Outcome::Written => format!("wrote the epistem block to {AGENTS_FILE}"),
                 Outcome::Unchanged => format!("the epistem block in {AGENTS_FILE} is up to date"),
@@ -323,6 +328,7 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
         Command::Artifact {
             command: ArtifactCommand::Add { file, record, stem },
         } => {
+            let _lock = store.lock()?;
             artifact::add(&store, file, record.as_deref(), *stem, out)?;
         }
         Command::Artifact {
@@ -342,7 +348,9 @@ fn new_record(
     skeleton: bool,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
-    let path = new::create(store, draft, date::today()?)?;
+    // Held from the checks on the new record until the block lists it.
+    let _lock = store.lock()?;
+    let path = new::create(store, draft, skeleton, date::today()?)?;
     writeln!(out, "created {path}").map_err(Error::Output)?;
     // The record is listed at once, so that it does not start with an error about the
     // block. Another record without a usable topic stops the block from being written,
@@ -467,9 +475,8 @@ fn cited_paths(store: &Store, path: &std::path::Path) -> Vec<String> {
     paths
 }
 
-/// The findings of `epistem check` on `store`, or `None` when the repository has no
-/// store.
-fn findings(store: &Store, args: &CheckArgs) -> Result<Option<Vec<check::Finding>>, Error> {
+/// What `epistem check` found on `store`.
+fn outcome(store: &Store, args: &CheckArgs) -> Result<check::Outcome, Error> {
     check::run(
         store,
         check::Options {
@@ -481,24 +488,30 @@ fn findings(store: &Store, args: &CheckArgs) -> Result<Option<Vec<check::Finding
 }
 
 fn check(store: &Store, args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, Error> {
-    let Some(findings) = findings(store, args)? else {
-        let text = match args.format {
-            Format::Text => {
-                format!("no epistem store here: there is no `{STORE_DIR}/` directory\n")
-            }
-            Format::Json => Report::new(&[]).render(Format::Json),
-        };
-        out.write_all(text.as_bytes()).map_err(Error::Output)?;
-        return Ok(ExitCode::SUCCESS);
+    let nothing_to_check = match outcome(store, args)? {
+        check::Outcome::Findings(findings) => {
+            let report = Report::new(&findings);
+            out.write_all(report.render(args.format).as_bytes())
+                .map_err(Error::Output)?;
+            return Ok(if report.fails(args.strict) {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            });
+        }
+        check::Outcome::NoStore => {
+            format!("no epistem store here: there is no `{STORE_DIR}/` directory\n")
+        }
+        check::Outcome::NothingStaged => format!(
+            "the index holds no store files, so no record is part of the commit: run `git add {STORE_DIR} {AGENTS_FILE}`\n"
+        ),
     };
-    let report = Report::new(&findings);
-    out.write_all(report.render(args.format).as_bytes())
-        .map_err(Error::Output)?;
-    Ok(if report.fails(args.strict) {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    })
+    let text = match args.format {
+        Format::Text => nothing_to_check,
+        Format::Json => Report::new(&[]).render(Format::Json),
+    };
+    out.write_all(text.as_bytes()).map_err(Error::Output)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// How long to wait for the harness to finish writing the hook's input.
@@ -536,13 +549,15 @@ fn agent_hook(cli: &Cli, args: &CheckArgs, err: &mut dyn Write) -> Result<ExitCo
     let outcome = match discover(cli) {
         Err(Error::NotARepository(_)) => return Ok(ExitCode::SUCCESS),
         Err(error) => Err(error),
-        Ok(store) => findings(&store, args),
+        Ok(store) => outcome(&store, args),
     };
     // The text to print, and whether it is findings in a form that a line can follow.
     // JSON output stays one object.
     let (mut text, fixable) = match outcome {
-        Ok(None) => return Ok(ExitCode::SUCCESS),
-        Ok(Some(findings)) => {
+        Ok(check::Outcome::NoStore | check::Outcome::NothingStaged) => {
+            return Ok(ExitCode::SUCCESS);
+        }
+        Ok(check::Outcome::Findings(findings)) => {
             let report = Report::new(&findings);
             if !report.fails(args.strict) {
                 return Ok(ExitCode::SUCCESS);
