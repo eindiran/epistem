@@ -23,6 +23,7 @@ on what it covers.
 - `epistem/eval-budget-in-block.md`: why the block does not state the size limits of the store
 - `epistem/eval-confidence-follows-source.md`: whether writer-assigned confidence tracks the evidence
 - `epistem/eval-confidence-left-unchanged.md`: whether an agent updates confidence when it rewrites the evidence
+- `epistem/eval-index-grouping.md`: whether grouping the index by area helps agents find a record
 - `epistem/eval-index-read.md`: whether agents read notes that the always-loaded text only lists
 - `epistem/eval-precedence-sentence.md`: what the precedence sentence did to stale-note following in the eval
 - `epistem/eval-runs.md`: the agent-docs eval runs, and the stored copy of their results
