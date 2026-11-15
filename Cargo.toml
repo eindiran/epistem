@@ -5,10 +5,21 @@ edition = "2024"
 rust-version = "1.100"
 description = "A store of project knowledge written by and for coding agents"
 license = "MIT"
+repository = "https://github.com/eindiran/epistem"
 readme = "README.md"
 keywords = ["agents", "documentation", "git-annex", "cli"]
 categories = ["command-line-utilities", "development-tools"]
-publish = false
+# This repository's own store, agent instructions, and development config.
+exclude = [
+    "/epistem/",
+    "/AGENTS.md",
+    "/.github/",
+    "/.pre-commit-config.yaml",
+    "/.pre-commit-hooks.yaml",
+    "/checkmake.ini",
+    "/deny.toml",
+    "/Makefile",
+]
 
 [dependencies]
 anyhow = "1.0.104"

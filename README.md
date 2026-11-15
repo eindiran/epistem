@@ -95,6 +95,6 @@ make check
 ```
 
 - `make help` lists the targets. Run `pre-commit install` once in a clone.
-- The integration tests run the built binary in temporary repositories. They need
-  `git`, a git-annex of the minimum version, and `bash` on `PATH`.
+- The integration tests need `git`, a git-annex of the minimum version, and `bash`.
 - The wording of the `AGENTS.md` block is in `src/agents_block.md` and nowhere else.
+- Publishing a GitHub Release tagged `v<version>` publishes the crate to crates.io.

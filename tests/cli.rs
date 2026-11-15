@@ -623,15 +623,22 @@ fn artifact_add_refuses_what_it_cannot_store_as_an_artifact() {
     );
 }
 
-/// A directory holding a `git-annex` that reports `version` and fails on anything else.
+/// A directory holding a `git-annex` that reports `version` and fails on anything epistem
+/// could call. `filter-process` goes to the real git-annex: git runs it itself, through the
+/// filter that `init` configured, when it compares a file whose index entry may be stale.
 fn fake_annex(repo: &Repo, version: &str) -> PathBuf {
+    let real = std::env::split_paths(&std::env::var("PATH").unwrap())
+        .map(|dir| dir.join("git-annex"))
+        .find(|candidate| candidate.is_file())
+        .unwrap();
     let bin = repo.base().join("bin");
     fs::create_dir(&bin).unwrap();
     let script = bin.join("git-annex");
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = version ]; then echo {version}; exit 0; fi\necho \"unexpected call: $*\" >&2\nexit 1\n"
+            "#!/bin/sh\ncase \"$1\" in\n  version) echo {version}; exit 0 ;;\n  filter-process) exec {} \"$@\" ;;\nesac\necho \"unexpected call: $*\" >&2\nexit 1\n",
+            real.display()
         ),
     )
     .unwrap();

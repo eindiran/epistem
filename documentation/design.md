@@ -222,6 +222,6 @@ Which harness layouts load the block is in `epistem/agents-md-loading.md`.
 | The directory name, and stores in a monorepo | `epistem/` at the repository root, one store per repository |
 | Default expiry periods per provenance | `stem add` writes 30 days for `message`, `post`, and `command`. No period is enforced |
 | Whether `check` scans for secrets itself or calls an existing scanner | A built-in scan with a short list of patterns |
-| Distribution | Built from a checkout, by `cargo install` or by pre-commit. No prebuilt binaries |
+| Distribution | crates.io, published from a GitHub Release, and from a checkout by `cargo install` or pre-commit. No prebuilt binaries |
 | Whether records are marked `linguist-generated` in pull request diffs | Not addressed |
 | A line limit for `output` | Not set. The record size limit bounds it |
