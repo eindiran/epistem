@@ -21,7 +21,7 @@ A distribution's git-annex package can be older than the minimum
 ## Install
 
 ```bash
-cargo install --path . --locked
+cargo install epistem --locked
 ```
 
 ## Example
