@@ -127,16 +127,25 @@ pub(crate) fn tracked(root: &Path, paths: &[&str]) -> Result<Vec<Tracked>, Error
     }
 }
 
-/// The paths in the index that match one of the glob patterns `patterns`, which are
-/// relative to the repository root.
-pub(crate) fn tracked_matching(root: &Path, patterns: &[&str]) -> Result<Vec<String>, Error> {
+/// The files in the index that match one of the glob patterns `patterns`, which are
+/// relative to the repository root. `**/` matches any number of directories, none
+/// included.
+pub(crate) fn tracked_matching(root: &Path, patterns: &[&str]) -> Result<Vec<Tracked>, Error> {
     let specs: Vec<String> = patterns
         .iter()
         .map(|pattern| format!(":(top,glob){pattern}"))
         .collect();
-    let mut args = vec!["ls-files", "-z", "--"];
+    let mut args = vec!["ls-files", "--stage", "-z", "--"];
     args.extend(specs.iter().map(String::as_str));
-    Ok(nul_separated(&run_ok(root, &args)?))
+    let output = output(root, &args, &[])?;
+    if output.status.success() {
+        Ok(parse_tracked(&output.stdout))
+    } else {
+        Err(Error::Command {
+            command: describe(&args),
+            detail: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        })
+    }
 }
 
 /// Most files named on one `git checkout-index` command line, to stay far below the
@@ -223,8 +232,49 @@ fn nul_separated(stdout: &str) -> Vec<String> {
 }
 
 pub(crate) fn is_commit(root: &Path, rev: &str) -> Result<bool, Error> {
+    Ok(commit_id(root, rev)?.is_some())
+}
+
+/// The full id of the commit that `rev` names, or `None` when it names no commit that
+/// this clone has. `rev` is taken as a revision whatever it starts with.
+pub(crate) fn commit_id(root: &Path, rev: &str) -> Result<Option<String>, Error> {
     let spec = format!("{rev}^{{commit}}");
-    Ok(run(root, &["rev-parse", "--verify", "--quiet", &spec])?.success)
+    let args = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &spec,
+    ];
+    let output = run(root, &args)?;
+    let id = output.stdout.trim();
+    Ok((output.success && !id.is_empty()).then(|| id.to_owned()))
+}
+
+/// The bytes of the file at `path` (relative to the repository root) as the commit `rev`
+/// has it, or `None` when the commit has no file there or the clone has no such commit.
+pub(crate) fn blob_at(root: &Path, rev: &str, path: &str) -> Result<Option<Vec<u8>>, Error> {
+    let spec = format!("{rev}:{path}");
+    let output = output(root, &["cat-file", "blob", &spec], &[])?;
+    Ok(output.status.success().then_some(output.stdout))
+}
+
+/// The message of the commit `rev`, or `None` when the clone has no such commit.
+pub(crate) fn commit_message(root: &Path, rev: &str) -> Result<Option<Vec<u8>>, Error> {
+    let output = output(root, &["cat-file", "commit", rev], &[])?;
+    Ok(output
+        .status
+        .success()
+        .then(|| message_of(&output.stdout).to_vec()))
+}
+
+/// The message in a raw commit object, which follows the first empty line. The header
+/// lines before it have none: an empty line inside a signature is written as one space.
+fn message_of(commit: &[u8]) -> &[u8] {
+    commit
+        .windows(2)
+        .position(|pair| pair == b"\n\n")
+        .map_or(&[], |blank| &commit[blank + 2..])
 }
 
 /// Tracked files under `pathspec` that differ from `rev`: in the index when `staged`,
@@ -259,6 +309,21 @@ pub(crate) fn file_at(root: &Path, rev: &str, path: &str) -> Result<Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_message_of_a_commit_follows_its_headers() {
+        let commit = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+                       author A <a@example.invalid> 1763100000 +0000\n\
+                       committer A <a@example.invalid> 1763100000 +0000\n\
+                       gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\
+                       \n\
+                       Set the limit\n\nThe API rejects more than 50 jobs.\n";
+        assert_eq!(
+            message_of(commit),
+            b"Set the limit\n\nThe API rejects more than 50 jobs.\n"
+        );
+        assert_eq!(message_of(b"tree 4b82\n"), b"");
+    }
 
     #[test]
     fn reads_modes_stages_and_paths_from_ls_files() {

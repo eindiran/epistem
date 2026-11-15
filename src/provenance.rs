@@ -10,9 +10,9 @@ pub(crate) enum Provenance {
     Message,
     /// A bug report, forum thread, or blog post found by search
     Post,
-    /// Documentation, a spec, a datasheet, a safety data sheet, a paper
+    /// Documentation, a spec, a datasheet, a drawing, a paper
     Document,
-    /// A direct read of code or data in the repository
+    /// A direct read of code or data in the repository, or of one of its commits
     Source,
     /// Output of a command, tool, or script
     Command,
@@ -52,10 +52,11 @@ impl Provenance {
             .find(|provenance| provenance.name() == name)
     }
 
-    /// Fields a stem of this provenance must carry.
+    /// Fields a stem of this provenance must carry, unless [`Self::in_place_of`] names a
+    /// field that stands in for one.
     ///
-    /// A `source` stem also needs `quote` or `sha256`. That choice cannot be listed here
-    /// and is enforced by the parser.
+    /// A `source` stem also needs `quote`, `sha256`, or `absent`. That choice cannot be
+    /// listed here and is enforced by the parser.
     pub(crate) fn required(self) -> &'static [&'static str] {
         match self {
             Self::Message => &["who", "where", "quote", "observed", "expires"],
@@ -73,6 +74,28 @@ impl Provenance {
                 "observed",
             ],
             Self::Record => &["id"],
+        }
+    }
+
+    /// The field that a stem of this provenance may carry in place of the required field
+    /// `field`, and what it is for, as the end of a message about a stem with neither.
+    pub(crate) fn in_place_of(self, field: &str) -> Option<(&'static str, &'static str)> {
+        match (self, field) {
+            (Self::Source, "path") => Some(("rev", "for a quote of a commit's message")),
+            (Self::Document, "quote") => Some(("reading", "for what was read from a figure")),
+            _ => None,
+        }
+    }
+
+    /// The fields of a new stem in the order `epistem stem add` writes those it was given.
+    /// Fields that are not listed follow in the order of their names.
+    pub(crate) fn written_first(self) -> &'static [&'static str] {
+        match self {
+            Self::Source => &["path", "rev", "quote", "absent", "sha256"],
+            Self::Document => &[
+                "title", "revision", "locator", "quote", "reading", "observed",
+            ],
+            _ => self.required(),
         }
     }
 }
@@ -98,6 +121,8 @@ pub(crate) enum FieldKind {
     Count,
     /// A SHA-256 digest as 64 hexadecimal characters
     Sha256,
+    /// A full commit id: 40 hexadecimal characters, or 64 in a SHA-256 repository
+    Commit,
     /// A path relative to the repository root that stays inside it
     RepoPath,
     /// A path relative to the store directory, under `.artifacts/`
@@ -113,12 +138,12 @@ pub(crate) fn field_kind(name: &str) -> Option<FieldKind> {
         "observed" | "expires" => FieldKind::Date,
         "samples" => FieldKind::Count,
         "sha256" => FieldKind::Sha256,
+        "rev" => FieldKind::Commit,
         "path" => FieldKind::RepoPath,
         "artifact" => FieldKind::ArtifactPath,
-        "who" | "where" | "quote" | "url" | "title" | "revision" | "locator" | "run" | "output"
-        | "instrument" | "method" | "value" | "uncertainty" | "by" | "id" | "key" => {
-            FieldKind::Text
-        }
+        "who" | "where" | "quote" | "absent" | "reading" | "url" | "title" | "revision"
+        | "locator" | "run" | "output" | "instrument" | "method" | "value" | "uncertainty"
+        | "by" | "id" | "key" => FieldKind::Text,
         _ => return None,
     })
 }
@@ -128,10 +153,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_required_field_has_a_kind() {
+    fn every_field_a_provenance_names_has_a_kind() {
         for provenance in Provenance::ALL {
             for field in provenance.required() {
                 assert!(field_kind(field).is_some(), "{provenance}: {field}");
+                if let Some((stand_in, _)) = provenance.in_place_of(field) {
+                    assert!(field_kind(stand_in).is_some(), "{provenance}: {stand_in}");
+                }
+            }
+            for field in provenance.written_first() {
+                assert!(field_kind(field).is_some(), "{provenance}: {field}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_writing_order_starts_with_every_required_field() {
+        for provenance in Provenance::ALL {
+            let first = provenance.written_first();
+            for field in provenance.required() {
+                assert!(first.contains(field), "{provenance}: {field}");
             }
         }
     }

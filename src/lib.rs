@@ -10,6 +10,7 @@ mod budget;
 mod check;
 mod cli;
 mod date;
+mod docs;
 mod edit;
 mod error;
 mod git;

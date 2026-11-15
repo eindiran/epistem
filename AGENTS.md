@@ -15,6 +15,7 @@ on what it covers.
 - `epistem/annex-c-locale.md`: git-annex and file names that are not ASCII under a non-UTF-8 locale
 - `epistem/annex-description-publication.md`: which pushes publish a clone's git-annex description
 - `epistem/annex-distro-packages.md`: which distributions package a git-annex older than the minimum
+- `epistem/annex-ignore-set-by-init.md`: when git-annex sets annex-ignore on a remote by itself
 - `epistem/annex-min-version.md`: why the minimum git-annex version is 10.20261026
 - `epistem/check-duration.md`: how long epistem check takes
 - `epistem/claude-code-hook-contract.md`: how a Claude Code hook gets its message to the model
@@ -24,7 +25,7 @@ on what it covers.
 - `epistem/eval-confidence-left-unchanged.md`: whether an agent updates confidence when it rewrites the evidence
 - `epistem/eval-index-read.md`: whether agents read notes that the always-loaded text only lists
 - `epistem/eval-precedence-sentence.md`: what the precedence sentence did to stale-note following in the eval
-- `epistem/eval-write-gate.md`: what the write gate sentence in the block does
+- `epistem/eval-write-gate.md`: what the write gate sentence did in the eval, before it was reworded
 - `epistem/eval-write-invitation.md`: whether agents add notes without being asked to
 - `epistem/gemini-hook-contract.md`: how a Gemini CLI hook gets its message to the model
 - `epistem/live-run-recheck-by-rewrite.md`: why the block names `epistem stem add` and `epistem stem refresh`
@@ -35,9 +36,9 @@ on what it covers.
 - `epistem/survey-store-size.md`: why the store has a size budget
 
 Record what you learn while working on a task so that later agents do not have to
-rediscover it. Add a record only for a finding that took effort to establish, is not
-evident from the code, and is likely to be needed again. `epistem new` creates one.
-Evidence is added with `epistem stem add` and rechecked with `epistem stem refresh`,
-which quote a file's lines and take a command's output on standard input, so that what
-is recorded is what was printed.
+rediscover it. A fact needs a record when it took investigation to establish or can stop
+being true, including a result seen during the task, and `epistem new` creates one. What
+a tool's own documentation states gets a link. Evidence is added with `epistem stem add`
+and rechecked with `epistem stem refresh`, which quote a file's lines and take a
+command's output on standard input, so that what is recorded is what was printed.
 <!-- epistem:end -->

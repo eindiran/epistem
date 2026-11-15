@@ -1,11 +1,13 @@
 # epistem design
 
-The contract of `epistem` 0.1.0: the record format, what `epistem check` reports, and the
-limits. `epistem <command> --help` is the command reference, and [hooks.md](hooks.md)
-covers hooks and CI. The findings behind the choices are records in `epistem/`.
+The contract of `epistem` 0.1.0: the record format and the limits. What `epistem check`
+reports is in [checks.md](checks.md), `epistem <command> --help` is the command
+reference, and [hooks.md](hooks.md) covers hooks and CI. The findings behind the choices
+are records in `epistem/`.
 
-An item marked `Decided` is settled. Everything else is a default that has not been
-reviewed, built as written here.
+An item marked `Decided` is settled. Everything else has not been reviewed and is built
+as written here: a default, or, where marked `Proposed`, a later change to the record
+format or the checks.
 
 ## Layout
 
@@ -74,8 +76,8 @@ and staleness rules are not.
 | --- | --- | --- | --- |
 | `message` | Slack, email, IRC, or something a person said in the session | `who`, `where`, `quote`, `observed`, `expires` | The person or policy changes |
 | `post` | A bug report, forum thread, or blog post found by search | `url`, `quote`, `observed`, `expires` | An upstream fix or a new version |
-| `document` | Documentation, a spec, a datasheet, a paper | `title`, `revision`, `locator`, `quote`, `observed` | A new revision |
-| `source` | A direct read of code or data in the repository | `path`, and `quote` or `sha256` | The quote leaves the file, or the hash changes |
+| `document` | Documentation, a spec, a datasheet, a drawing, a paper | `title`, `revision`, `locator`, `observed`, and `quote` or `reading` | A new revision |
+| `source` | A direct read of code or data in the repository, or of one of its commits | `path` or `rev`, and `quote`, `sha256`, or `absent` | The quote leaves the file, the hash changes, or the absent text appears. Never with `rev` |
 | `command` | Output of a command, tool, or script | `run`, `output`, `observed`, `expires` | The expiry date passes, or the environment changes |
 | `measurement` | A measurement by an agent or a person | `instrument`, `method`, `value`, `uncertainty`, `samples`, `by`, `observed` | The hardware or firmware revision changes |
 | `record` | An inference from another record | `id` of the premise | The premise changes |
@@ -85,6 +87,17 @@ and staleness rules are not.
 - A `quote` is verbatim. `epistem check` compares a `source` quote with its file after
   collapsing each run of whitespace to one space. `sha256` stands in for `quote` for a
   file that cannot be quoted, and a stem with both is checked against both.
+- `absent` is a text that the file of a `source` stem does not have, compared as a quote
+  is. The stem no longer matches once the text is in the file (`Proposed`).
+- `rev` pins a `source` stem to a commit of the repository. `path` is read as that commit
+  has it, and without `path` the quote is of the commit's message. The stem has no date
+  and cannot go stale (`Proposed`).
+- `reading` stands in for `quote` on a `document` stem: what the writer read from a
+  figure that has no sentence to quote, such as the connections in a schematic
+  (`Proposed`).
+- A `document` stem may carry the `url` the document was downloaded from. A datasheet,
+  schematic, manual, or standard is also stored as the stem's artifact, since a URL can
+  stop answering. epistem downloads nothing (`document-copy`, `Proposed`).
 - `run` is one command: the exact command line that printed `output`, written so that it
   can be run again. A method with several steps goes in a committed script that prints
   what `output` quotes, with values that differ between runs masked.
@@ -99,6 +112,7 @@ and staleness rules are not.
 | `assessed` | A date in the same form, at most one day after today and not before the `observed` of a stem |
 | `samples` | An integer of at least 1 |
 | `sha256` | 64 hexadecimal characters, in either case |
+| `rev` | A full commit id: 40 hexadecimal characters, or 64 in a SHA-256 repository. `epistem stem add` writes it from any revision |
 | `path` | Relative to the repository root, with no `..` component, spelled in the letter case of the file's name. Not in the store, in `.git/`, ignored by git, or behind a symbolic link that leaves the repository, since no commit can hold those |
 | `artifact` | Relative to the store directory, under `.artifacts/` |
 | Every other field | A string that is not empty |
@@ -122,7 +136,7 @@ No status is stored. `epistem list` and `epistem show` compute it from the stems
 
 | State | Computed when |
 | --- | --- |
-| `needs-recheck` | A `source` stem's quote is gone or its hash differs, a stem is past `expires`, or a `record` stem's premise is missing, invalid, or `needs-recheck` |
+| `needs-recheck` | A `source` stem no longer matches what it cites or the clone lacks its commit, a stem is past `expires`, or a `record` stem's premise is missing, invalid, or `needs-recheck` |
 | `hypothesis` | The record does not need a recheck and is not grounded |
 | `supported` | The record is grounded and no stem is stale |
 | `invalid` | The file is not a well-formed record |
@@ -152,6 +166,9 @@ No status is stored. `epistem list` and `epistem show` compute it from the stems
 - Not `Decided`: `epistem artifact add` passes `--backend=SHA256E`, `--force-large`, and
   `annex.addunlocked=false`, so a clone's settings cannot change the result. On Linux
   every git-annex process gets `LC_ALL=C.UTF-8` (`epistem/annex-c-locale.md`).
+- Not `Decided`: a stem may cite an artifact that another record's directory holds, so
+  that a document several records quote is stored once. `epistem artifact add` on the
+  stored file, with `--record` and `--stem`, writes its path and key into that stem.
 - epistem does not create or configure remotes. A remote whose address is private is
   created with [`git annex initremote --private`](https://git-annex.branchable.com/git-annex-initremote/).
 
@@ -163,8 +180,9 @@ id order. Text outside the markers is kept, a file without them gets the block a
 and marker lines inside a fenced code block are not markers.
 
 What each sentence of the wording did in the eval is in the `eval-*` records and
-`epistem/live-run-recheck-by-rewrite.md`. Which harness layouts load the block is in
-`epistem/agents-md-loading.md`.
+`epistem/live-run-recheck-by-rewrite.md`. The sentence that says which facts need a
+record is `Proposed`: the eval ran with an earlier one (`epistem/eval-write-gate.md`).
+Which harness layouts load the block is in `epistem/agents-md-loading.md`.
 
 ## Commands that write
 
@@ -176,54 +194,8 @@ What each sentence of the wording did in the eval is in the `eval-*` records and
   A command that waits for it says so on standard error after 2 seconds, and exits with
   2 after 30 seconds or the number of seconds in `EPISTEM_LOCK_TIMEOUT`.
 - `EPISTEM_TODAY=YYYY-MM-DD` overrides today's date, which decides expiry.
-
-## Checks
-
-`epistem check` prints one line per finding, in record id order, then a count. It exits
-with 1 when it found an error. Any command exits with 2 when it could not be carried out.
-
-```text
-epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.py` [source-drift]
-1 error, 0 warnings
-```
-
-| Name | Reports | Result |
-| --- | --- | --- |
-| `record-format` | No front matter, invalid TOML, a missing or invalid record field, an empty body, or a file name that is not UTF-8 | Error |
-| `record-location` | A Markdown file in a subdirectory of the store other than `.artifacts/` | Error |
-| `stem-field` | A required stem field is missing, or a stem field is invalid | Error |
-| `source-drift` | A `source` stem's quote is not in its file, or its hash differs | Error |
-| `premise-missing` | A `record` stem names a record that does not exist | Error |
-| `stem-expired` | A stem is past its `expires` date | Warning |
-| `confidence-unchanged` | A record's stems changed and neither its `confidence` nor its `assessed` did | Error, `Decided` |
-| `confidence-outdated` | `assessed` is before the `observed` of a stem | Error |
-| `index-block` | The `AGENTS.md` block differs from what `epistem index` would write | Error |
-| `budget` | The store, a record, or a topic is over its limit | Error |
-| `secret` | A record contains something that looks like a secret | Error |
-| `temporary-file` | A `.epistem-*.tmp` file that a stopped command left beside `AGENTS.md` or in the store | Warning, error when staged |
-| `annex-version` | git-annex is missing or older than the minimum, in a store that has artifacts | Error, `Decided` |
-| `artifact-key` | A cited key does not match its file, or the cited file is not an annexed artifact | Error, `Decided` |
-| `artifact-blob` | A file under `.artifacts/` is tracked as anything other than a locked annexed file | Error |
-| `artifact-copies` | An artifact has no known copy | Warning, `Decided` |
-| `artifact-uncited` | No stem cites an artifact | Warning |
-
-- A quote that is gone is an error so that the agent making the change rechecks the
-  record in that change. An expired stem only warns, since a date passing is unrelated
-  to the commit being checked.
-- The secret scan matches private key blocks, passwords inside URLs, and the token
-  formats of AWS, GitHub, Slack, Google, JSON Web Tokens, and keys with an `sk-` prefix.
-  It has no rule for a generic `password = ...` assignment, which a quote of
-  configuration code would match, and no way to suppress a finding. A URL passes when
-  its password part is a placeholder such as `PASSWORD`, `<password>`, or `$NAME`.
-
-## Budget
-
-`epistem check` enforces these, and the block does not state them. The numbers are
-placeholders (`epistem/survey-store-size.md`).
-
-- At most 40 records in a store
-- At most 4096 bytes per record file
-- At most 80 characters in a `topic`, not counting the rest of its index line
+- `epistem new` wraps a `--claim` or `--reason` paragraph that was given as one line at
+  88 characters. Lines that the writer broke are kept.
 
 ## Limits
 

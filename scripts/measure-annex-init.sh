@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Measures when git-annex initializes a clone that epistem runs in, what that writes, how
-# to stop it, and which pushes publish the clone's description. The records in epistem/
-# that cite this script quote its output.
+# to stop it, which pushes publish the clone's description, and what git-annex does about
+# a remote it cannot read. The records in epistem/ that cite this script quote its output.
 #
-# Usage: scripts/measure-annex-init.sh <triggers|switches|publication> [<epistem>]
+# Usage: scripts/measure-annex-init.sh <triggers|switches|publication|ignore> [<epistem>]
 #
 # <epistem> is the binary to measure, `epistem` on PATH by default. Every repository is
 # made under one temporary directory, which is removed on exit. git's global and system
-# configuration are not read. UUIDs, the clone's `user@host:path` description, and
-# timestamps are masked, so two runs on one machine print the same text.
+# configuration are not read. UUIDs, the clone's `user@host:path` description, timestamps,
+# and the port of the local HTTP server are masked, so two runs on one machine print the
+# same text. `ignore` needs python3 for that server.
 set -Eeuo pipefail
 
 usage() {
-    printf 'usage: %s <triggers|switches|publication> [<epistem>]\n' "${0##*/}" >&2
+    printf 'usage: %s <triggers|switches|publication|ignore> [<epistem>]\n' "${0##*/}" >&2
     exit 2
 }
 
@@ -172,13 +173,57 @@ publication() {
         "$(origin_descriptions)"
     quiet git annex sync --no-content
     printf 'after git annex sync --no-content: %s\n' "$(origin_descriptions)"
+
+    enter_clone with ignored-clone
+    # What git-annex sets by itself for a remote it cannot read. See `ignore`.
+    git config remote.origin.annex-ignore true
+    check_ran
+    printf 'third clone with remote.origin.annex-ignore=true, before a sync: %s\n' \
+        "$(origin_descriptions)"
+    quiet git annex sync --no-content
+    printf 'after git annex sync --no-content: %s\n' "$(origin_descriptions)"
+    printf 'remote.origin.annex-ignore after the sync: %s\n' \
+        "$(git config --get remote.origin.annex-ignore)"
+}
+
+# Serves an empty directory over HTTP on a free local port, so that every request is
+# answered with 404, and sets $port.
+serve_nothing() {
+    mkdir "$work/served"
+    python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$work/served" \
+        > "$work/server.log" 2>&1 &
+    server=$!
+    for _ in $(seq 40); do
+        port=$(sed -n 's/.* port \([0-9][0-9]*\) .*/\1/p' "$work/server.log" | head -n 1)
+        [[ -n $port ]] && return
+        sleep 0.25
+    done
+    die "the HTTP server did not start"
+}
+
+ignore() {
+    command -v python3 > /dev/null || die "python3 is not on PATH"
+    serve_nothing
+    quiet git init --quiet --initial-branch=main "$work/hosted"
+    cd "$work/hosted"
+    quiet git remote add origin "http://127.0.0.1:$port/project.git"
+    # git-annex does not connect to a local address unless it is allowed to.
+    git config annex.security.allowed-ip-addresses 127.0.0.1
+    git config --local --list | sort > "$work/config.before"
+    quiet git annex init hosted
+    grep -E 'annex-ignore|download failed' "$work/last.log" \
+        | sed -E -e 's/^ +//' -e "s/:$port/:PORT/" -e 's/^/git annex init: /'
+    git config --local --list | sort > "$work/config.after"
+    comm -13 "$work/config.before" "$work/config.after" | grep '^remote\.' \
+        | sed 's/^/git config: /'
+    grep -o '"GET [^"]*" [0-9]*' "$work/server.log" | sed 's/^/the server answered: /'
 }
 
 [[ $# -ge 1 && $# -le 2 ]] || usage
 section=$1
 epistem=${2:-epistem}
 case $section in
-    triggers | switches | publication) ;;
+    triggers | switches | publication | ignore) ;;
     *) usage ;;
 esac
 
@@ -206,7 +251,14 @@ unset EPISTEM_TODAY
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/epistem-measure.XXXXXX")
 work=$(cd "$work" && pwd -P)
+server=
+port=
 cleanup() {
+    if [[ -n $server ]]; then
+        kill "$server" 2> /dev/null || true
+        # Reaped here, so that the shell does not report how the server ended.
+        wait "$server" 2> /dev/null || true
+    fi
     # Annexed content is read-only, and so is the directory that holds it.
     chmod -R u+w "$work"
     rm -rf "$work"
@@ -218,4 +270,5 @@ case $section in
     triggers) triggers ;;
     switches) switches ;;
     publication) publication ;;
+    ignore) ignore ;;
 esac

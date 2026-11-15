@@ -1,5 +1,5 @@
 //! `epistem check`: lints the store. Each check is a function from the loaded records to
-//! findings. The checks are listed under "Checks" in `documentation/design.md`.
+//! findings. The checks are listed under "Checks" in `documentation/checks.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::annex::{self, Availability};
 use crate::budget::{MAX_RECORD_BYTES, MAX_RECORDS, MAX_TOPIC_CHARS};
 use crate::date;
+use crate::docs::{self, Exempt};
 use crate::error::Error;
 use crate::git;
 use crate::index;
@@ -20,7 +21,7 @@ use crate::record::{self, Scope, Stem};
 use crate::secrets;
 use crate::spelling;
 use crate::staged::Snapshot;
-use crate::state;
+use crate::state::{self, Cited};
 use crate::store::{
     self, AGENTS_FILE, ARTIFACTS_DIR, RecordFile, STORE_DIR, Store, id_order, record_rel_path,
 };
@@ -90,6 +91,7 @@ pub(crate) const RECORD_FORMAT: &str = "record-format";
 pub(crate) const RECORD_LOCATION: &str = "record-location";
 pub(crate) const STEM_FIELD: &str = "stem-field";
 pub(crate) const SOURCE_DRIFT: &str = "source-drift";
+pub(crate) const COMMIT_MISSING: &str = "commit-missing";
 pub(crate) const PREMISE_MISSING: &str = "premise-missing";
 pub(crate) const STEM_EXPIRED: &str = "stem-expired";
 pub(crate) const SECRET: &str = "secret";
@@ -103,6 +105,7 @@ pub(crate) const CONFIDENCE_UNCHANGED: &str = "confidence-unchanged";
 pub(crate) const CONFIDENCE_OUTDATED: &str = "confidence-outdated";
 pub(crate) const ARTIFACT_UNCITED: &str = "artifact-uncited";
 pub(crate) const TEMPORARY_FILE: &str = "temporary-file";
+pub(crate) const DOCUMENT_COPY: &str = "document-copy";
 
 const DEFAULT_BASE: &str = "HEAD";
 
@@ -125,7 +128,16 @@ pub(crate) enum Outcome {
     /// A staged run in a repository whose store is in the work tree and not in the
     /// index, so that a commit would hold none of it.
     NothingStaged,
-    Findings(Vec<Finding>),
+    Checked(Checked),
+}
+
+/// What a run of the checks found.
+#[derive(Debug)]
+pub(crate) struct Checked {
+    pub(crate) findings: Vec<Finding>,
+    /// The files that a tag exempts from a check, which the report lists so that the
+    /// exemptions stay in view.
+    pub(crate) exempt: Vec<Exempt>,
 }
 
 pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
@@ -154,9 +166,13 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     let mut findings = Vec::new();
     if let Some(snapshot) = &snapshot {
         findings.extend(misnamed(snapshot, &mut files));
+        // A stem pinned to a commit is read from that commit and not from the index.
         let cited: Vec<&str> = stems(&files)
             .filter(|(_, _, stem)| stem.provenance == Some(Provenance::Source))
-            .filter_map(|(_, _, stem)| stem.text("path"))
+            .filter_map(|(_, _, stem)| match Cited::of(stem)? {
+                Cited::File(path) => Some(path),
+                Cited::FileAt { .. } | Cited::Message(_) => None,
+            })
             .collect();
         snapshot.add(&cited)?;
     }
@@ -178,9 +194,36 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     findings.extend(temporary_files(repo, staged)?);
     findings.extend(artifacts(repo.root(), &tracked, &files)?);
     findings.extend(confidence(repo.root(), &files, base, staged)?);
+    let docs = doc_sizes(repo, snapshot.as_ref(), base)?;
+    findings.extend(docs.findings);
     // Stable, so one record's findings stay in the order the checks ran.
     findings.sort_by(|a, b| id_order(&a.location).cmp(id_order(&b.location)));
-    Ok(Outcome::Findings(findings))
+    Ok(Outcome::Checked(Checked {
+        findings,
+        exempt: docs.exempt,
+    }))
+}
+
+/// The line limits of the docs that git tracks outside the store, read from `snapshot`
+/// for a staged run and from the work tree otherwise. A doc is compared with `base`, by
+/// default `HEAD`, and is new in a repository with no commit.
+fn doc_sizes(
+    repo: &Store,
+    snapshot: Option<&Snapshot>,
+    base: Option<&str>,
+) -> Result<docs::Checked, Error> {
+    let paths = docs::tracked(repo.root())?;
+    let files = match snapshot {
+        Some(snapshot) => {
+            let staged: Vec<&str> = paths.iter().map(String::as_str).collect();
+            snapshot.export(&staged)?;
+            snapshot.store().root()
+        }
+        None => repo.root(),
+    };
+    let rev = base.unwrap_or(DEFAULT_BASE);
+    let base = git::is_commit(repo.root(), rev)?.then_some(rev);
+    docs::check(files, repo.root(), &paths, base)
 }
 
 /// Adds the staged record files that the snapshot could not export, because their names
@@ -227,6 +270,7 @@ fn content_findings(
     findings.extend(sources(reading, files));
     findings.extend(premises(files));
     findings.extend(expiry(files, today));
+    findings.extend(document_copies(files));
     findings.extend(secret_scan(files));
     findings.extend(budget(files));
     Ok(findings)
@@ -300,14 +344,15 @@ pub(crate) fn uncommittable_reason(root: &Path, path: &str) -> Result<Option<Str
     Ok(None)
 }
 
-/// `source` stems that cite a file no commit can hold. See [`uncommittable_reason`].
+/// `source` stems that cite a file no commit can hold. See [`uncommittable_reason`]. A
+/// stem pinned to a commit cites a file that the commit holds.
 fn uncommittable(root: &Path, files: &[RecordFile]) -> Result<Vec<Finding>, Error> {
     let mut findings = Vec::new();
     for (file, label, stem) in stems(files) {
         if stem.provenance != Some(Provenance::Source) {
             continue;
         }
-        let Some(path) = stem.text("path") else {
+        let Some(Cited::File(path)) = Cited::of(stem) else {
             continue;
         };
         if let Some(reason) = uncommittable_reason(root, path)? {
@@ -361,7 +406,9 @@ fn format(files: &[RecordFile]) -> Vec<Finding> {
     findings
 }
 
-/// `source` stems whose quote is gone from the file or whose hash differs.
+/// `source` stems that no longer match what they cite: the quote is gone, the hash
+/// differs, or a text that the stem says is absent is there. A stem pinned to a commit
+/// that the clone lacks is a warning, since nothing can be compared.
 fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (file, number, stem) in numbered(files) {
@@ -369,44 +416,61 @@ fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
             continue;
         }
         let label = stem.label(number - 1);
-        // Reported with the real name by `uncommittable`. Whether the file opens under
-        // the cited name depends on the file system, so its content is not compared.
-        if stem
-            .text("path")
-            .is_some_and(|path| spelling::misspelled(reading.repo, path).is_some())
-        {
-            continue;
-        }
-        // A file that is in the work tree and was not staged is missing from the
-        // commit. Quoting it again would change nothing: it has to be added.
-        if let Some(path) = stem.text("path")
-            && reading.staged
-            && fs::symlink_metadata(reading.root.join(path)).is_err()
-            && fs::symlink_metadata(reading.repo.join(path)).is_ok()
-        {
-            findings.push(Finding::error(
-                SOURCE_DRIFT,
-                file.rel_path(),
-                format!(
-                    "{label}: `{path}` is in the work tree and not in the index: run `git add {path}`"
-                ),
-            ));
-            continue;
+        match Cited::of(stem) {
+            // Reported with the real name by `uncommittable`. Whether the file opens
+            // under the cited name depends on the file system, so its content is not
+            // compared.
+            Some(Cited::File(path)) if spelling::misspelled(reading.repo, path).is_some() => {
+                continue;
+            }
+            // A file that is in the work tree and was not staged is missing from the
+            // commit. Quoting it again would change nothing: it has to be added.
+            Some(Cited::File(path))
+                if reading.staged
+                    && fs::symlink_metadata(reading.root.join(path)).is_err()
+                    && fs::symlink_metadata(reading.repo.join(path)).is_ok() =>
+            {
+                findings.push(Finding::error(
+                    SOURCE_DRIFT,
+                    file.rel_path(),
+                    format!(
+                        "{label}: `{path}` is in the work tree and not in the index: run `git add {path}`"
+                    ),
+                ));
+                continue;
+            }
+            // A `path` that is present and invalid is left out of the stem, which then
+            // reads as a quote of the message. The finding about the path is enough.
+            Some(Cited::Message(_)) if has_stem_issues(file) => continue,
+            _ => {}
         }
         let hint = if reading.hints {
             state::refresh_hint(&file.file_id, number, stem)
         } else {
             String::new()
         };
-        for drift in state::source_drift(reading.root, stem) {
-            findings.push(Finding::error(
-                SOURCE_DRIFT,
+        match state::source_drift(reading.root, reading.repo, stem) {
+            Ok(drift) => findings.extend(drift.into_iter().map(|drift| {
+                Finding::error(
+                    SOURCE_DRIFT,
+                    file.rel_path(),
+                    format!("{label}: {drift}{hint}"),
+                )
+            })),
+            Err(no_commit) => findings.push(Finding::warning(
+                COMMIT_MISSING,
                 file.rel_path(),
-                format!("{label}: {drift}{hint}"),
-            ));
+                format!("{label}: {no_commit}"),
+            )),
         }
     }
     findings
+}
+
+fn has_stem_issues(file: &RecordFile) -> bool {
+    file.parsed
+        .as_ref()
+        .is_ok_and(|parsed| parsed.issues.iter().any(|issue| issue.scope == Scope::Stem))
 }
 
 /// `record` stems that name a record that does not exist.
@@ -441,6 +505,35 @@ fn expiry(files: &[RecordFile], today: Date) -> Vec<Finding> {
         .collect()
 }
 
+/// `document` stems that cite a PDF by its URL and hold no copy of it. The URL can stop
+/// answering, and the record is then left with a quote of a file nobody can open.
+fn document_copies(files: &[RecordFile]) -> Vec<Finding> {
+    numbered(files)
+        .filter(|(_, _, stem)| {
+            stem.provenance == Some(Provenance::Document)
+                && stem.text("artifact").is_none()
+                && stem.text("url").is_some_and(names_pdf)
+        })
+        .map(|(file, number, stem)| {
+            Finding::warning(
+                DOCUMENT_COPY,
+                file.rel_path(),
+                format!(
+                    "{}: cites a PDF by its URL and holds no copy of it: download the file and run `epistem artifact add <file> --record {} --stem {number}`",
+                    stem.label(number - 1),
+                    file.file_id
+                ),
+            )
+        })
+        .collect()
+}
+
+/// Whether the path of `url` ends in `.pdf`, before any query or fragment.
+fn names_pdf(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.to_ascii_lowercase().ends_with(".pdf")
+}
+
 /// Markdown files in a subdirectory of the store, which are not loaded as records.
 fn misplaced(store: &Store) -> Result<Vec<Finding>, Error> {
     Ok(store.misplaced()?.into_iter().map(misplaced_file).collect())
@@ -472,7 +565,13 @@ fn temporary_files(repo: &Store, staged: bool) -> Result<Vec<Finding>, Error> {
     }
     let globs = [store::temporary_glob(""), store::temporary_glob(STORE_DIR)];
     let globs: Vec<&str> = globs.iter().map(String::as_str).collect();
-    Ok(git::tracked_matching(repo.root(), &globs)?
+    let mut paths: Vec<String> = git::tracked_matching(repo.root(), &globs)?
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    // A path whose merge is not resolved has an entry for each side.
+    paths.dedup();
+    Ok(paths
         .into_iter()
         .map(|path| {
             let message = format!(
@@ -962,6 +1061,58 @@ mod tests {
                 "epistem/stale.md: error: stem 1 (source): the quote is not in `limits.py`: quote the file again with `epistem stem refresh stale 1 lines=<n>-<m>` [source-drift]"
             ]
         );
+    }
+
+    #[test]
+    fn a_text_that_a_stem_says_is_absent_is_an_error_once_it_is_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app.py"), "import json\nimport   yaml\n").unwrap();
+        let stem = |absent: &str| {
+            format!("[[stem]]\nprovenance = \"source\"\npath = \"app.py\"\nabsent = \"{absent}\"\n")
+        };
+        let files = [
+            record("holds", "t", &stem("import toml"), "A claim."),
+            // Compared as a quote is, after collapsing each run of whitespace.
+            record("present", "t", &stem("import yaml"), "A claim."),
+            record(
+                "gone",
+                "t",
+                &stem("x").replace("app.py", "removed.py"),
+                "A claim.",
+            ),
+        ];
+        let reading = Reading {
+            root: dir.path(),
+            repo: dir.path(),
+            staged: false,
+            hints: true,
+        };
+        assert_eq!(
+            summary(&sources(&reading, &files)),
+            [
+                "epistem/present.md: error: stem 1 (source): the `absent` text is in `app.py`: read the claim again and correct the record [source-drift]",
+                "epistem/gone.md: error: stem 1 (source): `removed.py` does not exist: read the claim again and correct the record [source-drift]",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pdf_is_known_by_the_path_of_its_url() {
+        for pdf in [
+            "https://example.com/ds/part.pdf",
+            "https://example.com/ds/PART.PDF",
+            "https://example.com/ds/part.pdf?rev=3",
+            "https://example.com/ds/part.pdf#page=12",
+        ] {
+            assert!(names_pdf(pdf), "{pdf}");
+        }
+        for page in [
+            "https://example.com/ds/part",
+            "https://example.com/ds/part.html?file=part.pdf",
+            "https://example.com/pdf",
+        ] {
+            assert!(!names_pdf(page), "{page}");
+        }
     }
 
     #[test]

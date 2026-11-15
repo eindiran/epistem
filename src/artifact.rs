@@ -1,5 +1,6 @@
 //! `epistem artifact add` and `epistem artifact get`. An artifact is stored as
-//! `epistem/.artifacts/<record-id>/<file>`, annexed and locked.
+//! `epistem/.artifacts/<record-id>/<file>`, annexed and locked. A stem of another record
+//! cites it at that path, so a file that several records cite is stored once.
 
 use std::fs;
 use std::io::Write;
@@ -80,6 +81,7 @@ fn key_names(key: &str, bytes: &[u8]) -> bool {
 }
 
 struct Place {
+    /// The record whose directory holds the file.
     record_id: String,
     /// The artifact's path relative to the store directory, as a stem cites it.
     artifact: String,
@@ -90,8 +92,8 @@ struct Place {
     copied: bool,
 }
 
-/// A file under the artifact directory stays where it is, and names its record by its
-/// directory.
+/// A file under the artifact directory stays where it is, under the record that its
+/// directory names, whichever record `record` is.
 fn place(store: &Store, file: &Path, source: &Path, record: Option<&str>) -> Result<Place, Error> {
     let artifacts = artifacts_dir(store);
     let (record_id, name, copied) = if let Ok(inside) = source.strip_prefix(&artifacts) {
@@ -101,12 +103,6 @@ fn place(store: &Store, file: &Path, source: &Path, record: Option<&str>) -> Res
                 file.display()
             )));
         };
-        if record.is_some_and(|record| record != in_place_record) {
-            return Err(invalid(format!(
-                "{} is under record `{in_place_record}`, which does not match --record",
-                file.display()
-            )));
-        }
         (in_place_record.to_owned(), name.to_owned(), false)
     } else {
         let record = record.ok_or_else(|| {
@@ -183,9 +179,11 @@ fn with_stem(store: &Store, id: &str, number: usize) -> Result<String, Error> {
     Ok(text)
 }
 
-/// With `stem_number`, also writes the `artifact` and `key` lines into that stem.
-/// `record` may be omitted for a file already at `.artifacts/<record-id>/<file>`. Adding
-/// the same content to the same place again changes nothing and prints the same lines.
+/// With `stem_number`, also writes the `artifact` and `key` lines into that stem of
+/// `record`. For a file already at `.artifacts/<record-id>/<file>`, `record` may be
+/// omitted, and may be another record, whose stem then cites the file where it is.
+/// Adding the same content to the same place again changes nothing and prints the same
+/// lines.
 pub(crate) fn add(
     store: &Store,
     file: &Path,
@@ -203,20 +201,30 @@ pub(crate) fn add(
         return Err(invalid(format!("{} is a directory", file.display())));
     }
     let place = place(store, file, &source, record)?;
-    let record_path = record_rel_path(&place.record_id);
-    // An artifact is evidence for a record. Without the record it would sit in the
-    // store with nothing to say what it shows.
-    if !store.has_record(&place.record_id) {
+    // The record whose stem gets the lines.
+    let citing = record.unwrap_or(&place.record_id);
+    if citing != place.record_id && stem_number.is_none() {
         return Err(invalid(format!(
-            "no record `{}`: create it with `epistem new` before adding its artifact",
+            "{} is stored under record `{}` and stays there: give `--stem <n>` to cite it from a stem of `{citing}`",
+            file.display(),
             place.record_id
         )));
+    }
+    let record_path = record_rel_path(citing);
+    // An artifact is evidence for a record. Without the record it would sit in the
+    // store with nothing to say what it shows.
+    for id in [place.record_id.as_str(), citing] {
+        if !store.has_record(id) {
+            return Err(invalid(format!(
+                "no record `{id}`: create it with `epistem new` before adding its artifact"
+            )));
+        }
     }
 
     // The record is read before anything is annexed, so that a stem that is not there
     // stops the command while nothing has changed.
     if let Some(number) = stem_number {
-        with_stem(store, &place.record_id, number)?;
+        with_stem(store, citing, number)?;
     }
 
     // Not under the store's lock: git-annex can take minutes over a large file, and
@@ -242,12 +250,12 @@ pub(crate) fn add(
         // The record is read again under the lock, since another command may have
         // written it while the file was annexed.
         let _lock = store.lock()?;
-        let text = with_stem(store, &place.record_id, number)?;
+        let text = with_stem(store, citing, number)?;
         let changes = [
             Change::stem_text(number, "artifact", artifact),
             Change::stem_text(number, "key", &key),
         ];
-        stem::save(store, &place.record_id, &text, &changes, |record| {
+        stem::save(store, citing, &text, &changes, |record| {
             record.stems.get(number - 1).is_some_and(|stem| {
                 stem.text("artifact") == Some(artifact.as_str())
                     && stem.text("key") == Some(key.as_str())

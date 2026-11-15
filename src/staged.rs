@@ -129,6 +129,12 @@ impl Snapshot {
         Ok(())
     }
 
+    /// Exports the staged content of `paths`, each of which is a file in the index with
+    /// no merge to resolve.
+    pub(crate) fn export(&self, paths: &[&str]) -> Result<(), Error> {
+        git::checkout_index(&self.repo_root, self.dir.path(), paths)
+    }
+
     /// Points an exported symbolic link at what the staged link refers to in the
     /// repository. A relative target, such as the one of a locked annexed file, would
     /// otherwise be looked up from the temporary directory, where it does not exist.

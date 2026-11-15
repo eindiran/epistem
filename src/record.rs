@@ -364,17 +364,19 @@ fn parse_stem(number: usize, table: &toml::Table, issues: &mut Vec<Issue>) -> St
 
     if let Some(provenance) = provenance {
         for required in provenance.required() {
-            if !present.contains(required) {
-                stem_issue(format!("{label}: missing required field `{required}`"));
+            if present.contains(required) {
+                continue;
+            }
+            match provenance.in_place_of(required) {
+                Some((stand_in, _)) if present.contains(stand_in) => {}
+                Some((stand_in, purpose)) => stem_issue(format!(
+                    "{label}: missing `{required}`, or `{stand_in}` {purpose}"
+                )),
+                None => stem_issue(format!("{label}: missing required field `{required}`")),
             }
         }
-        if provenance == Provenance::Source
-            && !present.contains("quote")
-            && !present.contains("sha256")
-        {
-            stem_issue(format!(
-                "{label}: missing `quote`, or `sha256` for a file that cannot be quoted"
-            ));
+        if provenance == Provenance::Source {
+            source_evidence(&label, &present, &mut stem_issue);
         }
     }
     if present.contains("artifact") != present.contains("key") {
@@ -394,6 +396,23 @@ fn parse_stem(number: usize, table: &toml::Table, issues: &mut Vec<Issue>) -> St
     }
 
     Stem { provenance, fields }
+}
+
+/// What a `source` stem holds about the text it cites: a `quote` of it, the `sha256` of a
+/// file that cannot be quoted, or a text that is `absent` from it. A stem without `path`
+/// cites a commit's message, which has no digest.
+fn source_evidence(label: &str, present: &BTreeSet<&str>, issue: &mut impl FnMut(String)) {
+    let has = |name: &str| present.contains(name);
+    if !has("quote") && !has("sha256") && !has("absent") {
+        issue(format!(
+            "{label}: missing `quote`, or `sha256` for a file that cannot be quoted, or `absent` for a text the file does not have"
+        ));
+    }
+    if has("sha256") && !has("path") && has("rev") {
+        issue(format!(
+            "{label}: `sha256` is the digest of a file and needs `path`"
+        ));
+    }
 }
 
 /// A date field's value and its `YYYY-MM-DD` text. A TOML local date is accepted as well
@@ -423,7 +442,11 @@ fn convert(kind: FieldKind, name: &str, value: &toml::Value) -> Result<Value, St
             Some((_, text)) => Ok(Value::Text(text)),
             None => Err(not_a_date(name)),
         },
-        FieldKind::Text | FieldKind::Sha256 | FieldKind::RepoPath | FieldKind::ArtifactPath => {
+        FieldKind::Text
+        | FieldKind::Sha256
+        | FieldKind::Commit
+        | FieldKind::RepoPath
+        | FieldKind::ArtifactPath => {
             let toml::Value::String(text) = value else {
                 return Err(format!("`{name}` must be a string"));
             };
@@ -438,9 +461,8 @@ fn convert(kind: FieldKind, name: &str, value: &toml::Value) -> Result<Value, St
                 ));
             }
             let valid = match kind {
-                FieldKind::Sha256 => {
-                    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
-                }
+                FieldKind::Sha256 => is_hex(text, &[64]),
+                FieldKind::Commit => is_hex(text, &[40, 64]),
                 FieldKind::RepoPath => stays_inside(text),
                 FieldKind::ArtifactPath => {
                     stays_inside(text)
@@ -455,6 +477,10 @@ fn convert(kind: FieldKind, name: &str, value: &toml::Value) -> Result<Value, St
             } else {
                 Err(match kind {
                     FieldKind::Sha256 => format!("`{name}` must be 64 hexadecimal characters"),
+                    // A name such as `HEAD` or a short id can come to mean another commit.
+                    FieldKind::Commit => format!(
+                        "`{name}` must be a full commit id of 40 hexadecimal characters: `epistem stem add` writes it from any revision"
+                    ),
                     FieldKind::RepoPath => {
                         format!("`{name}` must be a path relative to the repository root")
                     }
@@ -463,6 +489,11 @@ fn convert(kind: FieldKind, name: &str, value: &toml::Value) -> Result<Value, St
             }
         }
     }
+}
+
+/// Whether `text` is hexadecimal digits and has one of `lengths`.
+fn is_hex(text: &str, lengths: &[usize]) -> bool {
+    lengths.contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Whether a path relative to the repository root is in the store directory. The name is
@@ -490,6 +521,7 @@ mod tests {
     use super::*;
 
     const SHA: &str = "72ace137e39018f25a67e0290da3ec8f2319a75b1aea7cb9812c1128e0591942";
+    const COMMIT: &str = "93222dc0b1a2c3d4e5f60718293a4b5c6d7e8f90";
 
     /// The example record in `documentation/design.md` with a `document` stem added and a
     /// real digest in the key.
@@ -534,6 +566,7 @@ Confidence is medium: one board and one run.
             FieldKind::Date => "\"2026-11-14\"".to_owned(),
             FieldKind::Count => "3".to_owned(),
             FieldKind::Sha256 => format!("\"{SHA}\""),
+            FieldKind::Commit => format!("\"{COMMIT}\""),
             FieldKind::RepoPath => "\"src/main.rs\"".to_owned(),
             FieldKind::ArtifactPath => "\".artifacts/r/a.bin\"".to_owned(),
             FieldKind::Text => "\"x\"".to_owned(),
@@ -622,13 +655,15 @@ Confidence is medium: one board and one run.
         for provenance in Provenance::ALL {
             for field in provenance.required() {
                 let found = messages(&record_with_stem(provenance, Some(field)), "r");
-                assert_eq!(
-                    found,
-                    [format!(
-                        "stem 1 ({provenance}): missing required field `{field}`"
-                    )],
-                    "{provenance} without {field}"
-                );
+                let expected = match provenance.in_place_of(field) {
+                    Some((stand_in, purpose)) => {
+                        format!(
+                            "stem 1 ({provenance}): missing `{field}`, or `{stand_in}` {purpose}"
+                        )
+                    }
+                    None => format!("stem 1 ({provenance}): missing required field `{field}`"),
+                };
+                assert_eq!(found, [expected], "{provenance} without {field}");
             }
         }
     }
@@ -652,11 +687,18 @@ Confidence is medium: one board and one run.
     }
 
     #[test]
-    fn a_source_stem_needs_a_quote_or_a_hash() {
+    fn a_source_stem_needs_a_quote_a_hash_or_an_absent_text() {
         let neither = "[[stem]]\nprovenance = \"source\"\npath = \"a.c\"\n";
         assert_eq!(
             messages(&record_with_stems(neither), "r"),
-            ["stem 1 (source): missing `quote`, or `sha256` for a file that cannot be quoted"]
+            [
+                "stem 1 (source): missing `quote`, or `sha256` for a file that cannot be quoted, or `absent` for a text the file does not have"
+            ]
+        );
+        let absent = format!("{neither}absent = \"import yaml\"\n");
+        assert_eq!(
+            messages(&record_with_stems(&absent), "r"),
+            Vec::<String>::new()
         );
         let hashed = format!("{neither}sha256 = \"{SHA}\"\n");
         assert_eq!(
@@ -667,6 +709,76 @@ Confidence is medium: one board and one run.
         assert_eq!(
             messages(&record_with_stems(&short), "r"),
             ["stem 1 (source): `sha256` must be 64 hexadecimal characters"]
+        );
+    }
+
+    #[test]
+    fn a_source_stem_cites_a_commit_by_its_full_id() {
+        let pinned = |fields: &str| {
+            record_with_stems(&format!(
+                "[[stem]]\nprovenance = \"source\"\n{fields}quote = \"q\"\n"
+            ))
+        };
+        let file = format!("path = \"a.c\"\nrev = \"{COMMIT}\"\n");
+        assert_eq!(messages(&pinned(&file), "r"), Vec::<String>::new());
+        // Without `path` the quote is of the commit's message.
+        let message = format!("rev = \"{COMMIT}\"\n");
+        let parsed = parse(&pinned(&message), "r").unwrap();
+        assert_eq!(parsed.issues, []);
+        assert_eq!(parsed.record.stems[0].text("rev"), Some(COMMIT));
+        assert_eq!(
+            messages(&pinned(&format!("rev = \"{SHA}\"\n")), "r"),
+            Vec::<String>::new()
+        );
+
+        for moving in ["HEAD", "main", "93222dc", "v0.1.0"] {
+            assert_eq!(
+                messages(
+                    &pinned(&format!("path = \"a.c\"\nrev = \"{moving}\"\n")),
+                    "r"
+                ),
+                [
+                    "stem 1 (source): `rev` must be a full commit id of 40 hexadecimal characters: `epistem stem add` writes it from any revision"
+                ],
+                "{moving}"
+            );
+        }
+        assert_eq!(
+            messages(&pinned(""), "r"),
+            ["stem 1 (source): missing `path`, or `rev` for a quote of a commit's message"]
+        );
+        // A commit's message has no digest.
+        let hashed =
+            format!("[[stem]]\nprovenance = \"source\"\nrev = \"{COMMIT}\"\nsha256 = \"{SHA}\"\n");
+        assert_eq!(
+            messages(&record_with_stems(&hashed), "r"),
+            ["stem 1 (source): `sha256` is the digest of a file and needs `path`"]
+        );
+    }
+
+    #[test]
+    fn a_document_stem_holds_a_quote_or_a_reading() {
+        let stem = |evidence: &str| {
+            record_with_stems(&format!(
+                "[[stem]]\nprovenance = \"document\"\ntitle = \"schematic\"\nrevision = \"B2\"\nlocator = \"sheet 3\"\n{evidence}observed = \"2026-11-14\"\n"
+            ))
+        };
+        assert_eq!(
+            messages(
+                &stem("reading = \"EN is tied to VBAT through R12.\"\n"),
+                "r"
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            messages(&stem(""), "r"),
+            ["stem 1 (document): missing `quote`, or `reading` for what was read from a figure"]
+        );
+        // A message is words, and has to be quoted.
+        let message = "[[stem]]\nprovenance = \"message\"\nwho = \"a\"\nwhere = \"chat\"\nreading = \"r\"\nobserved = \"2026-11-14\"\nexpires = \"2026-12-14\"\n";
+        assert_eq!(
+            messages(&record_with_stems(message), "r"),
+            ["stem 1 (message): missing required field `quote`"]
         );
     }
 

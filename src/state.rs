@@ -12,6 +12,8 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use crate::date;
+use crate::error::Error;
+use crate::git;
 use crate::provenance::Provenance;
 use crate::record::Stem;
 use crate::store::RecordFile;
@@ -64,32 +66,139 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         })
 }
 
-/// The ways a `source` stem no longer matches the file it cites under `root`. Empty when
-/// it matches, and for a stem that has no valid `path`.
-pub(crate) fn source_drift(root: &Path, stem: &Stem) -> Vec<String> {
-    let Some(path) = stem.text("path") else {
-        return Vec::new();
-    };
-    let bytes = match fs::read(root.join(path)) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return vec![format!("`{path}` does not exist")];
+/// What a `source` stem cites. A stem with `rev` is pinned to that commit: what it cites
+/// cannot change, so the stem cannot go stale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cited<'a> {
+    /// The file at this path, as it is now.
+    File(&'a str),
+    /// The file at `path` as the commit `rev` has it.
+    FileAt { rev: &'a str, path: &'a str },
+    /// The message of this commit.
+    Message(&'a str),
+}
+
+/// Why what a stem cites could not be read, in the words of a finding.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Unreadable {
+    /// Whether the clone lacks the commit, which says nothing about the stem.
+    pub(crate) no_commit: bool,
+    pub(crate) message: String,
+}
+
+impl<'a> Cited<'a> {
+    /// What a stem with these `rev` and `path` fields cites. `None` with neither.
+    pub(crate) fn new(rev: Option<&'a str>, path: Option<&'a str>) -> Option<Self> {
+        match (rev, path) {
+            (Some(rev), Some(path)) => Some(Self::FileAt { rev, path }),
+            (Some(rev), None) => Some(Self::Message(rev)),
+            (None, Some(path)) => Some(Self::File(path)),
+            (None, None) => None,
         }
-        Err(err) => return vec![format!("`{path}` cannot be read: {err}")],
+    }
+
+    /// `None` for a stem that has neither a valid `path` nor a valid `rev`.
+    pub(crate) fn of(stem: &'a Stem) -> Option<Self> {
+        Self::new(stem.text("rev"), stem.text("path"))
+    }
+
+    pub(crate) fn rev(self) -> Option<&'a str> {
+        match self {
+            Self::File(_) => None,
+            Self::FileAt { rev, .. } | Self::Message(rev) => Some(rev),
+        }
+    }
+
+    /// How messages name what is cited.
+    pub(crate) fn name(self) -> String {
+        match self {
+            Self::File(path) => format!("`{path}`"),
+            Self::FileAt { rev, path } => format!("`{path}` at commit {}", short(rev)),
+            Self::Message(rev) => format!("the message of commit {}", short(rev)),
+        }
+    }
+
+    /// The cited bytes. A path without a commit is read under `files`, which is the work
+    /// tree or a copy of the index. Commits are read from the repository at `repo`.
+    pub(crate) fn read(self, files: &Path, repo: &Path) -> Result<Vec<u8>, Unreadable> {
+        let unreadable = |message: String| Unreadable {
+            no_commit: false,
+            message,
+        };
+        let cannot_ask =
+            |err: Error| unreadable(format!("{} cannot be read: {}", self.name(), err.chain()));
+        let no_commit = |rev| Unreadable {
+            no_commit: true,
+            message: format!(
+                "commit {} is not in this clone, so the stem cannot be compared with it: fetch the commit, or cite one that the repository keeps",
+                short(rev)
+            ),
+        };
+        match self {
+            Self::File(path) => fs::read(files.join(path)).map_err(|err| {
+                unreadable(if err.kind() == io::ErrorKind::NotFound {
+                    format!("`{path}` does not exist")
+                } else {
+                    format!("`{path}` cannot be read: {err}")
+                })
+            }),
+            Self::FileAt { rev, path } => match git::blob_at(repo, rev, path) {
+                Ok(Some(bytes)) => Ok(bytes),
+                Ok(None) if git::is_commit(repo, rev).map_err(cannot_ask)? => Err(unreadable(
+                    format!("`{path}` is not a file in commit {}", short(rev)),
+                )),
+                Ok(None) => Err(no_commit(rev)),
+                Err(err) => Err(cannot_ask(err)),
+            },
+            Self::Message(rev) => git::commit_message(repo, rev)
+                .map_err(cannot_ask)?
+                .ok_or_else(|| no_commit(rev)),
+        }
+    }
+}
+
+/// The start of a commit id, long enough to name the commit in a message.
+fn short(rev: &str) -> &str {
+    rev.get(..10).unwrap_or(rev)
+}
+
+/// The ways a `source` stem no longer matches what it cites. Empty when it matches, and
+/// for a stem that has neither a valid `path` nor a valid `rev`. `files` and `repo` are
+/// where [`Cited::read`] reads.
+///
+/// Fails, with the reason, when the clone lacks the commit that the stem is pinned to.
+/// Nothing can be compared then, and the stem is not known to be wrong.
+pub(crate) fn source_drift(files: &Path, repo: &Path, stem: &Stem) -> Result<Vec<String>, String> {
+    let Some(cited) = Cited::of(stem) else {
+        return Ok(Vec::new());
     };
+    let bytes = match cited.read(files, repo) {
+        Ok(bytes) => bytes,
+        Err(unreadable) if unreadable.no_commit => return Err(unreadable.message),
+        Err(unreadable) => return Ok(vec![unreadable.message]),
+    };
+    let name = cited.name();
+    let text = normalize(&String::from_utf8_lossy(&bytes));
     let mut drift = Vec::new();
     if let Some(quote) = stem.text("quote")
-        && !normalize(&String::from_utf8_lossy(&bytes)).contains(&normalize(quote))
+        && !text.contains(&normalize(quote))
     {
-        drift.push(format!("the quote is not in `{path}`"));
+        drift.push(format!("the quote is not in {name}"));
+    }
+    if let Some(absent) = stem.text("absent")
+        && text.contains(&normalize(absent))
+    {
+        drift.push(format!("the `absent` text is in {name}"));
     }
     if let Some(recorded) = stem.text("sha256") {
         let actual = sha256_hex(&bytes);
         if !actual.eq_ignore_ascii_case(recorded) {
-            drift.push(format!("the SHA-256 of `{path}` is now {actual}"));
+            // A file at a commit never had another digest, so "now" would mislead.
+            let now = if cited.rev().is_some() { "" } else { " now" };
+            drift.push(format!("the SHA-256 of {name} is{now} {actual}"));
         }
     }
-    drift
+    Ok(drift)
 }
 
 /// The stem's `expires` date when it is before `today`. A stem is valid through its
@@ -115,9 +224,17 @@ pub(crate) fn refresh_hint(id: &str, number: usize, stem: &Stem) -> String {
         Some(Provenance::Source) if holds_only_a_digest(stem) => {
             format!(": record the new digest with `epistem stem refresh {id} {number} --accept`")
         }
-        Some(Provenance::Source) => format!(
-            ": quote the file again with `epistem stem refresh {id} {number} lines=<n>-<m>`"
-        ),
+        // No command can make a text absent again. The claim rests on its absence.
+        Some(Provenance::Source) if stem.text("quote").is_none() => {
+            ": read the claim again and correct the record".to_owned()
+        }
+        Some(Provenance::Source) => {
+            let cited = match Cited::of(stem) {
+                Some(Cited::Message(_)) => "the message",
+                _ => "the file",
+            };
+            format!(": quote {cited} again with `epistem stem refresh {id} {number} lines=<n>-<m>`")
+        }
         _ => String::new(),
     }
 }
@@ -320,11 +437,14 @@ fn assess_alone(root: &Path, file: &RecordFile, today: Date) -> Assessment {
         // to do about a stale stem.
         let hint = refresh_hint(&file.file_id, index + 1, stem);
         if stem.provenance == Some(Provenance::Source) {
-            reasons.extend(
-                source_drift(root, stem)
-                    .into_iter()
-                    .map(|drift| format!("{label}: {drift}{hint}")),
-            );
+            match source_drift(root, root, stem) {
+                Ok(drift) => reasons.extend(
+                    drift
+                        .into_iter()
+                        .map(|drift| format!("{label}: {drift}{hint}")),
+                ),
+                Err(no_commit) => reasons.push(format!("{label}: {no_commit}")),
+            }
         }
         if let Some(expires) = expired(stem, today) {
             reasons.push(format!("{label}: expired on {expires}{hint}"));

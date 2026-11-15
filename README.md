@@ -83,7 +83,8 @@ epistem assess batch-limit --confidence low
 | For | See |
 | --- | --- |
 | Each command and its options | `epistem <command> --help` |
-| The record format, the checks, exit codes, and limits | [documentation/design.md](documentation/design.md) |
+| The record format and limits | [documentation/design.md](documentation/design.md) |
+| The checks, exit codes, and size limits | [documentation/checks.md](documentation/checks.md) |
 | Running the check from git hooks, agent hooks, and CI | [documentation/hooks.md](documentation/hooks.md) |
 | The findings behind the design, and facts about git-annex and agent harnesses | The records in `epistem/`, listed by `epistem list` |
 

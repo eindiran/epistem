@@ -601,7 +601,9 @@ fn artifact_add_refuses_what_it_cannot_store_as_an_artifact() {
     let other_record = repo.epistem(&["artifact", "add", second, "--record", "other-record"]);
     assert_eq!(other_record.code, 2, "{other_record:?}");
     assert!(
-        other_record.stderr.contains("does not match --record"),
+        other_record
+            .stderr
+            .contains("is stored under record `sleep-current` and stays there"),
         "{other_record:?}"
     );
     let in_place = repo.ok(&[
@@ -1593,7 +1595,7 @@ fn a_repository_without_a_store_passes_the_check() {
     assert_eq!(repo.ok(&["check", "--staged"]).stdout, message);
     assert_eq!(
         repo.ok(&["check", "--format", "json"]).stdout,
-        "{\"findings\":[],\"errors\":0,\"warnings\":0}\n"
+        "{\"findings\":[],\"errors\":0,\"warnings\":0,\"exempt\":[]}\n"
     );
     assert_eq!(repo.ok(&["list"]).stdout, "");
 
@@ -1614,7 +1616,7 @@ fn findings_are_printed_as_json_and_a_strict_run_fails_on_a_warning() {
     let json = repo.ok(&["check", "--format", "json"]);
     assert_eq!(
         json.stdout,
-        "{\"findings\":[{\"severity\":\"warning\",\"check\":\"stem-expired\",\"location\":\"epistem/batch-limit.md\",\"message\":\"stem 1 (command): expired on 2026-11-01: run the command again and pipe its output to `epistem stem refresh batch-limit 1`\"}],\"errors\":0,\"warnings\":1}\n"
+        "{\"findings\":[{\"severity\":\"warning\",\"check\":\"stem-expired\",\"location\":\"epistem/batch-limit.md\",\"message\":\"stem 1 (command): expired on 2026-11-01: run the command again and pipe its output to `epistem stem refresh batch-limit 1`\"}],\"errors\":0,\"warnings\":1,\"exempt\":[]}\n"
     );
 
     let strict = repo.epistem(&["check", "--strict"]);
@@ -1659,7 +1661,8 @@ fn the_agent_hook_run_reports_on_standard_error_with_exit_code_2() {
     assert_eq!(json.code, 2, "{json:?}");
     assert!(json.stderr.starts_with("{\"findings\":["), "{json:?}");
     assert!(
-        json.stderr.ends_with(",\"errors\":1,\"warnings\":0}\n"),
+        json.stderr
+            .ends_with(",\"errors\":1,\"warnings\":0,\"exempt\":[]}\n"),
         "{json:?}"
     );
     // Standard input that is closed, or that holds no hook input, changes nothing.
@@ -2066,10 +2069,7 @@ fn a_source_stem_is_added_by_quoting_lines_of_the_file() {
     ]);
     assert_eq!(
         added.stdout,
-        format!(
-            "added stem 2 (source) to epistem/order-id.md\n{}",
-            judge_again("order-id")
-        )
+        "added stem 2 (source) to epistem/order-id.md\n"
     );
     let record = repo.read("epistem/order-id.md");
     assert!(
@@ -3713,5 +3713,655 @@ fn a_staged_block_that_differs_says_which_file_to_stage() {
         repo.epistem(&["check", "--staged"]).stdout,
         "AGENTS.md: error: the index has no epistem block in `AGENTS.md`, and the block in the work tree matches the staged records: run `git add AGENTS.md` [index-block]\n\
          1 error, 0 warnings\n"
+    );
+}
+
+/// The front matter of a record file, without the body.
+fn front_matter(record: &str) -> &str {
+    record.rsplit_once("+++\n").unwrap().0
+}
+
+#[test]
+fn a_source_stem_with_a_commit_quotes_what_the_commit_holds() {
+    let repo = store_with_r();
+    repo.write("src/limits.py", "MAX_BATCH = 50\nWINDOW = 10\n");
+    repo.git(&["add", "src/limits.py"]);
+    repo.git(&[
+        "commit",
+        "--quiet",
+        "--message",
+        "Set the batch limit\n\nThe upstream API rejects more than 50 jobs.\nSeen on the staging queue.",
+    ]);
+    let commit = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let short = &commit[..10];
+    // The file changes after the commit, and is not even staged.
+    repo.write("src/limits.py", "MAX_BATCH = 80\n");
+
+    // Any name for the commit is taken, and the full id is what the record holds.
+    let added = repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "rev=HEAD",
+        "path=src/limits.py",
+        "lines=1",
+    ]);
+    assert_eq!(added.stdout, "added stem 1 (source) to epistem/r.md\n");
+    let record = repo.read("epistem/r.md");
+    assert!(
+        front_matter(&record).ends_with(&format!(
+            "\n[[stem]]\nprovenance = \"source\"\npath = \"src/limits.py\"\nrev = \"{commit}\"\nquote = \"MAX_BATCH = 50\"\n"
+        )),
+        "{record}"
+    );
+
+    // Without a path, the lines are those of the commit's message.
+    let added = repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        &format!("rev={short}"),
+        "lines=3-4",
+    ]);
+    assert_eq!(added.stdout, "added stem 2 (source) to epistem/r.md\n");
+    let record = repo.read("epistem/r.md");
+    assert!(
+        front_matter(&record).ends_with(&format!(
+            "\n[[stem]]\nprovenance = \"source\"\nrev = \"{commit}\"\nquote = '''\nThe upstream API rejects more than 50 jobs.\nSeen on the staging queue.\n'''\n"
+        )),
+        "{record}"
+    );
+
+    // Neither stem has a date, and neither depends on the file as it is now.
+    assert!(!record.contains("expires"), "{record}");
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    repo.git(&["add", "epistem", "AGENTS.md"]);
+    assert_eq!(
+        repo.ok(&["check", "--staged"]).stdout,
+        "0 errors, 0 warnings\n"
+    );
+    assert_eq!(repo.ok(&["list"]).stdout, "r  [supported]  low  a topic\n");
+    let rechecked = repo.ok(&["stem", "refresh", "r", "1"]);
+    assert_eq!(
+        rechecked.stdout,
+        format!("stem 1 (source): `src/limits.py` at commit {short} still matches\n")
+    );
+
+    let cases: [(&[&str], String); 4] = [
+        (
+            &["rev=no-such-branch", "path=src/limits.py", "lines=1"],
+            "`rev=no-such-branch` does not name a commit in this repository".to_owned(),
+        ),
+        (
+            &["rev=HEAD", "path=src/absent.py", "lines=1"],
+            format!("`src/absent.py` is not a file in commit {short}"),
+        ),
+        (
+            &["rev=HEAD", "path=src/limits.py", "quote=MAX_BATCH = 80"],
+            format!(
+                "stem 3 (source): the quote is not in `src/limits.py` at commit {short} [source-drift]"
+            ),
+        ),
+        (
+            &["rev=HEAD", "sha256=auto"],
+            "`sha256=auto` needs `path=<file>`".to_owned(),
+        ),
+    ];
+    for (fields, expected) in cases {
+        let run = repo.epistem(&[&["stem", "add", "r", "source"], fields].concat());
+        assert_eq!(run.code, 2, "{fields:?}: {run:?}");
+        assert!(run.stderr.contains(&expected), "{fields:?}: {run:?}");
+    }
+    assert_eq!(repo.read("epistem/r.md"), record);
+}
+
+#[test]
+fn a_commit_is_cited_by_its_full_id_and_one_the_clone_lacks_is_a_warning() {
+    let repo = store_with_r();
+    repo.commit_all("store");
+    let pinned = |rev: &str| {
+        format!("\n[[stem]]\nprovenance = \"source\"\nrev = \"{rev}\"\nquote = \"store\"\n")
+    };
+
+    // A name that can come to mean another commit is not a commit id.
+    repo.record("moving", &pinned("HEAD"));
+    let moving = repo.epistem(&["check"]);
+    assert_eq!(moving.code, 1, "{moving:?}");
+    assert_eq!(
+        moving.stdout,
+        "epistem/moving.md: error: stem 1 (source): `rev` must be a full commit id of 40 hexadecimal characters: `epistem stem add` writes it from any revision [stem-field]\n\
+         1 error, 0 warnings\n"
+    );
+    fs::remove_file(repo.root.join("epistem/moving.md")).unwrap();
+
+    // A shallow clone, or a commit that was never pushed: nothing can be compared.
+    let unknown = "0123456789abcdef0123456789abcdef01234567";
+    repo.record("elsewhere", &pinned(unknown));
+    let lacking = repo.ok(&["check"]);
+    assert_eq!(
+        lacking.stdout,
+        "epistem/elsewhere.md: warning: stem 1 (source): commit 0123456789 is not in this clone, so the stem cannot be compared with it: fetch the commit, or cite one that the repository keeps [commit-missing]\n\
+         0 errors, 1 warning\n"
+    );
+    assert_eq!(repo.epistem(&["check", "--strict"]).code, 1);
+    assert_eq!(
+        repo.ok(&["list", "--state", "needs-recheck"])
+            .stdout
+            .lines()
+            .next(),
+        Some("elsewhere  [needs-recheck]  medium  topic of elsewhere")
+    );
+}
+
+#[test]
+fn a_source_stem_can_say_that_a_text_is_absent_from_its_file() {
+    let repo = store_with_r();
+    repo.write(
+        "src/app.py",
+        "import json\n\ndef load(path):\n    return json.load(open(path))\n",
+    );
+    repo.git(&["add", "src/app.py"]);
+
+    let added = repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=src/app.py",
+        "absent=import yaml",
+    ]);
+    assert_eq!(added.stdout, "added stem 1 (source) to epistem/r.md\n");
+    let record = repo.read("epistem/r.md");
+    assert!(
+        front_matter(&record).ends_with(
+            "\n[[stem]]\nprovenance = \"source\"\npath = \"src/app.py\"\nabsent = \"import yaml\"\n"
+        ),
+        "{record}"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    // Lines that move do not matter, which they do to the output of `grep -n`.
+    repo.write(
+        "src/app.py",
+        "# Loads the configuration.\nimport json\n\n\ndef load(path):\n    return json.load(open(path))\n",
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    assert_eq!(
+        repo.ok(&["stem", "refresh", "r"]).stdout,
+        "stem 1 (source): `src/app.py` still matches\n"
+    );
+
+    repo.write("src/app.py", "import json\nimport yaml\n");
+    let appeared = repo.epistem(&["check"]);
+    assert_eq!(appeared.code, 1, "{appeared:?}");
+    assert_eq!(
+        appeared.stdout,
+        "epistem/r.md: error: stem 1 (source): the `absent` text is in `src/app.py`: read the claim again and correct the record [source-drift]\n\
+         1 error, 0 warnings\n"
+    );
+    assert_eq!(
+        repo.ok(&["list"]).stdout,
+        "r  [needs-recheck]  low  a topic\n"
+    );
+    // No command can record that away.
+    let refreshed = repo.epistem(&["stem", "refresh", "r", "--accept"]);
+    assert_eq!(refreshed.code, 1, "{refreshed:?}");
+    assert_eq!(
+        refreshed.stdout,
+        "stem 1 (source): the `absent` text is in `src/app.py`\n\
+         Nothing was changed. The claim rests on the text being absent: read it again and correct the record.\n"
+    );
+    let quoted = repo.epistem(&["stem", "refresh", "r", "lines=1"]);
+    assert_eq!(quoted.code, 2, "{quoted:?}");
+    assert!(quoted.stderr.contains("holds no quote"), "{quoted:?}");
+    assert_eq!(repo.read("epistem/r.md"), record);
+
+    // A stem that is false when it is written is not written.
+    let present = repo.epistem(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=src/app.py",
+        "absent=import json",
+    ]);
+    assert_eq!(present.code, 2, "{present:?}");
+    assert!(
+        present
+            .stderr
+            .contains("stem 2 (source): the `absent` text is in `src/app.py` [source-drift]"),
+        "{present:?}"
+    );
+}
+
+#[test]
+fn a_document_stem_holds_a_reading_where_a_figure_has_nothing_to_quote() {
+    let repo = store_with_r();
+    let added = repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "document",
+        "title=Rev B schematic",
+        "revision=B2",
+        "locator=sheet 3, U4",
+        "reading=EN (pin 4) is tied to VBAT through R12.",
+    ]);
+    assert_eq!(added.stdout, "added stem 1 (document) to epistem/r.md\n");
+    let record = repo.read("epistem/r.md");
+    assert!(
+        front_matter(&record).ends_with(
+            "locator = \"sheet 3, U4\"\nreading = \"EN (pin 4) is tied to VBAT through R12.\"\nobserved = \"2026-11-14\"\n"
+        ),
+        "{record}"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    let neither = repo.epistem(&[
+        "stem",
+        "add",
+        "r",
+        "document",
+        "title=Rev B schematic",
+        "revision=B2",
+        "locator=sheet 3, U4",
+    ]);
+    assert_eq!(neither.code, 2, "{neither:?}");
+    assert!(
+        neither.stderr.contains(
+            "stem 2 (document): missing `quote`, or `reading` for what was read from a figure [stem-field]"
+        ),
+        "{neither:?}"
+    );
+}
+
+#[test]
+fn stem_add_asks_for_a_judgment_only_where_the_check_would() {
+    // A record that no commit holds: its confidence was given with it, and the check
+    // compares nothing.
+    let repo = store_with_r();
+    for (number, output) in [(1, "one"), (2, "two")] {
+        let added = repo.ok(&[
+            "stem",
+            "add",
+            "r",
+            "command",
+            "run=x",
+            &format!("output={output}"),
+        ]);
+        assert_eq!(
+            added.stdout,
+            format!("added stem {number} (command) to epistem/r.md\n")
+        );
+    }
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    // Once a commit holds the record, new evidence is a change that the check reports.
+    repo.ok(&[
+        "new",
+        "guess",
+        "--topic",
+        "a guess",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+    repo.commit_all("store");
+    for (id, number) in [("r", 3), ("guess", 1)] {
+        let added = repo.ok(&["stem", "add", id, "command", "run=x", "output=more"]);
+        assert_eq!(
+            added.stdout,
+            format!(
+                "added stem {number} (command) to epistem/{id}.md\n{}",
+                judge_again(id)
+            )
+        );
+    }
+    let unjudged = repo.epistem(&["check"]);
+    assert_eq!(unjudged.code, 1, "{unjudged:?}");
+    assert_eq!(
+        unjudged.checks(),
+        ["confidence-unchanged", "confidence-unchanged"]
+    );
+}
+
+#[test]
+fn the_help_of_stem_add_says_what_goes_in_a_script() {
+    let repo = Repo::new();
+    let help = repo.ok(&["stem", "add", "--help"]).stdout;
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains(
+            "One command line can be as long as it has to be. A procedure of several commands goes in a committed script"
+        ),
+        "{help}"
+    );
+    assert!(!help.contains("too long for one line"), "{help}");
+}
+
+#[test]
+fn new_wraps_the_claim_and_the_reason() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    let claim = "The upload worker retries a failed part three times with a delay that doubles from one second, and it gives up on the whole upload when one part has failed four times in a row.";
+    let reason = "Medium: read from the retry loop in the worker and from one log of a failed upload, where the fourth failure of part 7 ended the job. No test covers the limit.";
+    repo.ok(&[
+        "new",
+        "retry-limit",
+        "--topic",
+        "how often an upload part is retried",
+        "--confidence",
+        "medium",
+        "--recheck",
+        "Read the retry loop.",
+        "--claim",
+        claim,
+        "--reason",
+        reason,
+    ]);
+    let record = repo.read("epistem/retry-limit.md");
+    let body = record.rsplit_once("+++\n").unwrap().1;
+    for line in body.lines() {
+        assert!(line.chars().count() <= 88, "{line}");
+    }
+    // The words are the ones given, in two paragraphs.
+    let paragraphs: Vec<String> = body
+        .trim()
+        .split("\n\n")
+        .map(|paragraph| paragraph.replace('\n', " "))
+        .collect();
+    assert_eq!(paragraphs, [claim, reason]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+/// A text of `count` lines.
+fn lines(count: usize) -> String {
+    let lines: Vec<String> = (1..=count).map(|n| format!("line {n}")).collect();
+    lines.join("\n") + "\n"
+}
+
+/// What a `doc-size` finding says to do, after the line counts.
+const DOC_ADVICE: &str = "cut repetition, rationale, and history, and move findings to records. If it is one procedure or reference that has to be read whole, add the line `<!-- epistem:ignore doc-size: <reason> -->` to it. Do not split it into parts that are read in sequence [doc-size]";
+
+#[test]
+fn a_doc_over_its_line_limit_is_an_error_when_it_is_new_or_grew() {
+    let repo = store_with_r();
+    repo.commit_all("store");
+    repo.write("docs/guide.md", &lines(250));
+    repo.write("docs/long.md", &lines(260));
+    repo.write("README.md", &lines(100));
+    repo.write("tools/README.md", &lines(101));
+    // Not the docs that the limits are for: instructions to agents, a dot directory,
+    // and a file that is not Markdown. The store has limits of its own.
+    repo.write("CLAUDE.md", &lines(400));
+    repo.write(".github/notes.md", &lines(400));
+    repo.write("docs/data.txt", &lines(400));
+    let agents = repo.read("AGENTS.md");
+    repo.write("AGENTS.md", &format!("{agents}\n{}", lines(400)));
+    repo.git(&["add", "--all"]);
+    // A file that git does not track is not checked.
+    repo.write("docs/scratch.md", &lines(400));
+
+    let new = "docs/long.md: error: a new file of 260 lines, over the limit of 250 for a doc: ADVICE\n\
+               tools/README.md: error: a new file of 101 lines, over the limit of 100 for a README: ADVICE\n\
+               2 errors, 0 warnings\n"
+        .replace("ADVICE", DOC_ADVICE);
+    for mode in [&["check"][..], &["check", "--staged"]] {
+        let run = repo.epistem(mode);
+        assert_eq!(run.code, 1, "{mode:?}: {run:?}");
+        assert_eq!(run.stdout, new, "{mode:?}");
+    }
+
+    // Once a commit holds them, they are over the limit and did not grow.
+    repo.git(&["commit", "--quiet", "--message", "docs"]);
+    let old = "docs/long.md: warning: 260 lines, over the limit of 250 for a doc. It did not grow since HEAD, and adding to it is an error: ADVICE\n\
+               tools/README.md: warning: 101 lines, over the limit of 100 for a README. It did not grow since HEAD, and adding to it is an error: ADVICE\n\
+               0 errors, 2 warnings\n"
+        .replace("ADVICE", DOC_ADVICE);
+    assert_eq!(repo.ok(&["check"]).stdout, old);
+
+    repo.write("docs/long.md", &lines(261));
+    let grown = repo.epistem(&["check"]);
+    assert_eq!(grown.code, 1, "{grown:?}");
+    let grew = "docs/long.md: error: 261 lines, over the limit of 250 for a doc, up from 260 at HEAD: ADVICE\n"
+        .replace("ADVICE", DOC_ADVICE);
+    assert!(grown.stdout.starts_with(&grew), "{grown:?}");
+    // The commit records the index, where the file has not grown yet.
+    assert_eq!(repo.ok(&["check", "--staged"]).stdout, old);
+    repo.git(&["add", "docs/long.md"]);
+    let staged = repo.epistem(&["check", "--staged"]);
+    assert_eq!(staged.code, 1, "{staged:?}");
+    assert!(staged.stdout.starts_with(&grew), "{staged:?}");
+
+    // Against a base that does not have the file, it is new.
+    let first = repo.git(&["rev-list", "--max-parents=0", "HEAD"]);
+    let since_first = repo.epistem(&["check", "--base", first.trim()]);
+    assert!(
+        since_first
+            .stdout
+            .starts_with("docs/long.md: error: a new file of 261 lines, "),
+        "{since_first:?}"
+    );
+
+    repo.write("docs/long.md", &lines(250));
+    let cut = repo.ok(&["check"]);
+    assert_eq!(cut.checks(), ["doc-size"], "{cut:?}");
+    assert!(
+        cut.stdout.starts_with("tools/README.md: warning: "),
+        "{cut:?}"
+    );
+}
+
+#[test]
+fn an_ignore_tag_with_a_reason_exempts_a_doc_and_is_reported() {
+    let repo = store_with_r();
+    let tag = "<!-- epistem:ignore doc-size: one bring-up procedure, read from start to end -->";
+    repo.write(
+        "docs/bring-up.md",
+        &format!("# Bring-up\n\n{tag}\n\n{}", lines(490)),
+    );
+    repo.git(&["add", "--all"]);
+    for mode in [&["check"][..], &["check", "--staged"]] {
+        assert_eq!(
+            repo.ok(mode).stdout,
+            "0 errors, 0 warnings, 1 doc exempt from doc-size\n",
+            "{mode:?}"
+        );
+    }
+    assert_eq!(
+        repo.ok(&["check", "--format", "json"]).stdout,
+        "{\"findings\":[],\"errors\":0,\"warnings\":0,\"exempt\":[\
+         {\"path\":\"docs/bring-up.md\",\"check\":\"doc-size\",\"lines\":494,\
+         \"reason\":\"one bring-up procedure, read from start to end\"}]}\n"
+    );
+
+    // A tag that a doc shows in a code block is an example. One with no reason, or
+    // for a check that has no exemption, is an error wherever it is.
+    repo.write(
+        "docs/how-to.md",
+        &format!("```markdown\n{tag}\n```\n{}", lines(300)),
+    );
+    repo.write("docs/no-reason.md", "<!-- epistem:ignore doc-size -->\n");
+    repo.write(
+        "docs/blank.md",
+        "Text.\n\n  <!-- epistem:ignore doc-size:   -->\n",
+    );
+    repo.write(
+        "docs/other.md",
+        "<!-- epistem:ignore source-drift: the file changes often -->\n",
+    );
+    repo.git(&["add", "--all"]);
+    let invalid = repo.epistem(&["check"]);
+    assert_eq!(invalid.code, 1, "{invalid:?}");
+    assert_eq!(
+        invalid.stdout,
+        "docs/blank.md: error: line 3: the `epistem:ignore doc-size` tag gives no reason: write it as `<!-- epistem:ignore doc-size: <reason> -->` [ignore-tag]\n\
+         docs/how-to.md: error: a new file of 303 lines, over the limit of 250 for a doc: ADVICE\n\
+         docs/no-reason.md: error: line 1: the `epistem:ignore doc-size` tag gives no reason: write it as `<!-- epistem:ignore doc-size: <reason> -->` [ignore-tag]\n\
+         docs/other.md: error: line 1: the `epistem:ignore` tag names `source-drift`, and `doc-size` is the only check that a tag can exempt a file from [ignore-tag]\n\
+         4 errors, 0 warnings, 1 doc exempt from doc-size\n"
+            .replace("ADVICE", DOC_ADVICE)
+    );
+}
+
+#[test]
+fn many_exempt_docs_are_a_warning() {
+    let repo = store_with_r();
+    let exempt = |name: &str| {
+        repo.write(
+            &format!("docs/{name}.md"),
+            &format!("<!-- epistem:ignore doc-size: the {name} reference -->\n"),
+        );
+    };
+    for name in ["a", "b", "c"] {
+        repo.write(&format!("docs/plain-{name}.md"), "Text.\n");
+    }
+    // One exempt doc is never too many, however few docs there are.
+    exempt("one");
+    repo.git(&["add", "--all"]);
+    assert_eq!(
+        repo.ok(&["check"]).stdout,
+        "0 errors, 0 warnings, 1 doc exempt from doc-size\n"
+    );
+
+    // Two of six is over a quarter. `src/agents_block.md` does not exist here, and
+    // `AGENTS.md` is not counted.
+    exempt("two");
+    repo.write("docs/plain-d.md", "Text.\n");
+    repo.git(&["add", "--all"]);
+    assert_eq!(
+        repo.ok(&["check"]).stdout,
+        ".: warning: 2 of 6 docs carry an `epistem:ignore doc-size` tag, which is for a procedure or reference that has to be read whole: read each reason again, and take the tag off a doc that can be cut [ignore-tag]\n\
+         0 errors, 1 warning, 2 docs exempt from doc-size\n"
+    );
+    assert_eq!(repo.epistem(&["check", "--strict"]).code, 1);
+}
+
+#[test]
+fn a_document_cited_as_a_pdf_by_its_url_is_to_be_stored() {
+    let repo = store_with_r();
+    let document = |url: &str| {
+        repo.ok(&[
+            "stem",
+            "add",
+            "r",
+            "document",
+            "title=XYZ1234 product specification",
+            "revision=1.8",
+            "locator=section 5.2.1",
+            "quote=System OFF current, no RAM retention: 0.4 uA (typ)",
+            &format!("url={url}"),
+        ]);
+    };
+    // A page can be read where it is. A PDF is a file to keep.
+    document("https://example.com/docs/xyz1234/power");
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    document("https://example.com/files/XYZ1234_PS_v1.8.PDF?download=1#page=40");
+    assert_eq!(
+        repo.ok(&["check"]).stdout,
+        "epistem/r.md: warning: stem 2 (document): cites a PDF by its URL and holds no copy of it: download the file and run `epistem artifact add <file> --record r --stem 2` [document-copy]\n\
+         0 errors, 1 warning\n"
+    );
+
+    // The stem keeps the URL beside the stored copy.
+    let source = repo.base().join("XYZ1234_PS_v1.8.pdf");
+    fs::write(&source, b"%PDF-1.7 specification").unwrap();
+    repo.ok(&[
+        "artifact",
+        "add",
+        source.to_str().unwrap(),
+        "--record",
+        "r",
+        "--stem",
+        "2",
+    ]);
+    let record = repo.read("epistem/r.md");
+    assert!(
+        record.contains("url = \"https://example.com/files/XYZ1234_PS_v1.8.PDF?download=1#page=40\"\nartifact = \".artifacts/r/XYZ1234_PS_v1.8.pdf\"\nkey = \"SHA256E-s22--"),
+        "{record}"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn a_stem_cites_an_artifact_that_another_record_holds() {
+    let repo = store_with_r();
+    repo.ok(&[
+        "new",
+        "s",
+        "--topic",
+        "another topic",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+    for id in ["r", "s"] {
+        repo.ok(&[
+            "stem",
+            "add",
+            id,
+            "document",
+            "title=Rev B schematic",
+            "revision=B2",
+            "locator=sheet 3",
+            "quote=EN: active high, tie to VBAT through 100k",
+        ]);
+    }
+    let source = repo.base().join("schematic.pdf");
+    fs::write(&source, b"%PDF-1.7 schematic").unwrap();
+    let stored = repo.ok(&[
+        "artifact",
+        "add",
+        source.to_str().unwrap(),
+        "--record",
+        "r",
+        "--stem",
+        "1",
+    ]);
+    let key = key_in(&stored.stdout);
+
+    // The file is stored once, under the record that got it first.
+    let shared = repo.ok(&[
+        "artifact",
+        "add",
+        "epistem/.artifacts/r/schematic.pdf",
+        "--record",
+        "s",
+        "--stem",
+        "1",
+    ]);
+    assert_eq!(
+        shared.stdout,
+        format!(
+            "artifact = \".artifacts/r/schematic.pdf\"\nkey = \"{key}\"\nwrote them into stem 1 of epistem/s.md\n"
+        )
+    );
+    assert!(repo.read("epistem/s.md").contains(&format!(
+        "artifact = \".artifacts/r/schematic.pdf\"\nkey = \"{key}\"\n"
+    )));
+    assert!(!repo.root.join("epistem/.artifacts/s").exists());
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    let missing = repo.epistem(&[
+        "artifact",
+        "add",
+        "epistem/.artifacts/r/schematic.pdf",
+        "--record",
+        "nowhere",
+        "--stem",
+        "1",
+    ]);
+    assert_eq!(missing.code, 2, "{missing:?}");
+    assert!(
+        missing.stderr.contains("no record `nowhere`"),
+        "{missing:?}"
     );
 }

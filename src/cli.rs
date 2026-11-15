@@ -139,7 +139,7 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct CheckArgs {
-    /// The revision to compare stems against for the confidence check [default: HEAD]
+    /// The revision to compare stems and doc sizes against [default: HEAD]
     #[arg(long, value_name = "REV")]
     base: Option<String>,
     /// Check what is staged for the commit: records, AGENTS.md, and the files that
@@ -170,15 +170,26 @@ enum StemCommand {
     ///
     /// A source stem takes `lines=<n>` or `lines=<n>-<m>`, which quotes those lines of
     /// the file at `path`, and `sha256=auto`, which computes the file's digest.
+    /// `absent=<text>` says that the file does not have the text, and `epistem check`
+    /// reports the stem once it does.
+    ///
+    /// With `rev=<commit>`, a source stem reads the file as that commit has it, and
+    /// without `path` it quotes the commit's message. Such a stem cannot go stale.
+    ///
+    /// A document stem takes `reading=` in place of `quote=` for what was read from a
+    /// figure, such as the connections in a schematic, and `url=` for where the
+    /// document was downloaded. A datasheet, schematic, manual, or standard is also
+    /// stored: download it and run `epistem artifact add <file> --record <id> --stem
+    /// <n>`. epistem downloads nothing.
     ///
     /// A command stem reads the command's output from standard input unless `output=`
     /// is given, as in `git --version | epistem stem add <id> command run="git
     /// --version"`. epistem does not run the command.
     ///
     /// `run` is the exact command line that printed the output, written so that it can
-    /// be run again: nothing shortened, and no description in its place. A command too
-    /// long for one line goes in a committed script, and `run` is the command that runs
-    /// the script.
+    /// be run again: nothing shortened, and no description in its place. One command
+    /// line can be as long as it has to be. A procedure of several commands goes in a
+    /// committed script, and `run` is the command that runs the script.
     Add {
         /// The record id
         id: String,
@@ -197,7 +208,7 @@ enum StemCommand {
     /// is shown and is recorded only with `--accept`.
     ///
     /// For a source stem, `lines=<n>-<m>` quotes those lines of the file again. Without
-    /// it, the command says whether the quote or digest still matches.
+    /// it, the command says whether the stem still matches the file.
     ///
     /// Exits with 1 when the evidence differs and nothing was recorded.
     Refresh {
@@ -224,10 +235,15 @@ enum HookCommand {
 #[derive(Debug, Subcommand)]
 enum ArtifactCommand {
     /// Annex a file under epistem/.artifacts/ and print its path and key
+    ///
+    /// A file that several records cite is stored once. Name the stored file, as in
+    /// `epistem artifact add epistem/.artifacts/<record>/<file> --record <other> --stem
+    /// <n>`, and its path and key are written into that stem of the other record.
     Add {
         /// The file to add. It is copied unless it is already under epistem/.artifacts/
         file: PathBuf,
-        /// The record the artifact is evidence for
+        /// The record the artifact is evidence for, or the record that cites a file
+        /// which is already stored
         #[arg(long, value_name = "ID")]
         record: Option<String>,
         /// Write the artifact's path and key into this stem of the record, counted from 1
@@ -489,8 +505,8 @@ fn outcome(store: &Store, args: &CheckArgs) -> Result<check::Outcome, Error> {
 
 fn check(store: &Store, args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, Error> {
     let nothing_to_check = match outcome(store, args)? {
-        check::Outcome::Findings(findings) => {
-            let report = Report::new(&findings);
+        check::Outcome::Checked(checked) => {
+            let report = Report::new(&checked.findings, &checked.exempt);
             out.write_all(report.render(args.format).as_bytes())
                 .map_err(Error::Output)?;
             return Ok(if report.fails(args.strict) {
@@ -508,7 +524,7 @@ fn check(store: &Store, args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCod
     };
     let text = match args.format {
         Format::Text => nothing_to_check,
-        Format::Json => Report::new(&[]).render(Format::Json),
+        Format::Json => Report::new(&[], &[]).render(Format::Json),
     };
     out.write_all(text.as_bytes()).map_err(Error::Output)?;
     Ok(ExitCode::SUCCESS)
@@ -557,8 +573,8 @@ fn agent_hook(cli: &Cli, args: &CheckArgs, err: &mut dyn Write) -> Result<ExitCo
         Ok(check::Outcome::NoStore | check::Outcome::NothingStaged) => {
             return Ok(ExitCode::SUCCESS);
         }
-        Ok(check::Outcome::Findings(findings)) => {
-            let report = Report::new(&findings);
+        Ok(check::Outcome::Checked(check::Checked { findings, exempt })) => {
+            let report = Report::new(&findings, &exempt);
             if !report.fails(args.strict) {
                 return Ok(ExitCode::SUCCESS);
             }

@@ -30,6 +30,89 @@ pub(crate) struct Draft<'a> {
     pub(crate) reason: Option<&'a str>,
 }
 
+/// The widest line of a body paragraph that `epistem new` wraps. Markdown that people
+/// write in this repository is wrapped near this width.
+const BODY_WIDTH: usize = 88;
+
+/// Whether a line that starts with `word` would start a Markdown block: a list item, a
+/// heading, a rule, a quote, a code fence, or an HTML block. Such a word stays at the end
+/// of the line before it.
+fn starts_block(word: &str) -> bool {
+    let number = word.strip_suffix(['.', ')']).unwrap_or_default();
+    word.chars()
+        .all(|mark| ['-', '+', '*', '=', '_', '#'].contains(&mark))
+        || word.starts_with(['>', '<'])
+        || word.starts_with("```")
+        || word.starts_with("~~~")
+        || (!number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit()))
+}
+
+/// The words of `line`, with a code span that has spaces in it as one word, so that a
+/// command or a setting stays on one line where a search finds it.
+fn words(line: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut in_span = false;
+    for word in line.split_whitespace() {
+        match words.last_mut() {
+            Some(last) if in_span => {
+                last.push(' ');
+                last.push_str(word);
+            }
+            _ => words.push(word.to_owned()),
+        }
+        if word.matches('`').count() % 2 == 1 {
+            in_span = !in_span;
+        }
+    }
+    words
+}
+
+/// `line` broken at spaces into lines of at most [`BODY_WIDTH`] characters. A word longer
+/// than that gets a line of its own.
+fn wrap_line(line: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for word in words(line) {
+        match lines.last_mut() {
+            Some(last)
+                if starts_block(&word)
+                    || last.chars().count() + 1 + word.chars().count() <= BODY_WIDTH =>
+            {
+                last.push(' ');
+                last.push_str(&word);
+            }
+            _ => lines.push(word),
+        }
+    }
+    lines.join("\n")
+}
+
+/// The body text `given` on the command line as it is written to the record. A paragraph
+/// given as one line is wrapped. Lines that the writer broke are kept, since they may be
+/// a list, a table, or code, and so is all of a text with a code fence in it.
+fn wrapped(given: &str) -> String {
+    let given = given.trim();
+    let fenced =
+        |line: &str| line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");
+    if given.lines().any(fenced) {
+        return given.to_owned();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut all = given.lines().peekable();
+    let mut after_blank = true;
+    while let Some(line) = all.next() {
+        let before_blank = all.peek().is_none_or(|next| next.trim().is_empty());
+        // A paragraph of one line, not indented as code is.
+        let alone = after_blank && before_blank && !line.starts_with([' ', '\t']);
+        lines.push(if alone {
+            wrap_line(line)
+        } else {
+            line.to_owned()
+        });
+        after_blank = line.trim().is_empty();
+    }
+    lines.join("\n")
+}
+
 /// The text of a new record file for `draft`, with `observed` dates set to `today`.
 fn template(draft: &Draft, today: Date) -> String {
     let mut lines = vec![
@@ -63,7 +146,7 @@ fn template(draft: &Draft, today: Date) -> String {
     lines.push(FENCE.to_owned());
     for paragraph in [draft.claim, draft.reason].into_iter().flatten() {
         lines.push(String::new());
-        lines.push(paragraph.trim().to_owned());
+        lines.push(wrapped(paragraph));
     }
     lines.join("\n") + "\n"
 }
@@ -91,10 +174,10 @@ fn reads_back(text: &str, draft: &Draft) -> bool {
         return false;
     };
     let record = &parsed.record;
-    let body: Vec<&str> = [draft.claim, draft.reason]
+    let body: Vec<String> = [draft.claim, draft.reason]
         .into_iter()
         .flatten()
-        .map(str::trim)
+        .map(wrapped)
         .collect();
     // A field that is empty or blank reads back as empty, with an issue of its own.
     let recheck = draft.recheck.unwrap_or_default();
@@ -220,6 +303,83 @@ mod tests {
             "{text}"
         );
         assert_eq!(record::parse(&text, "r").unwrap().issues, []);
+    }
+
+    #[test]
+    fn a_paragraph_given_as_one_line_is_wrapped_at_the_body_width() {
+        let given = "The upload worker retries a failed part three times with a delay that doubles from one second, and it gives up on the whole upload when one part has failed four times in a row.";
+        let written = wrapped(given);
+        assert_eq!(
+            written,
+            "The upload worker retries a failed part three times with a delay that doubles from one\n\
+             second, and it gives up on the whole upload when one part has failed four times in a\n\
+             row."
+        );
+        assert!(
+            written
+                .lines()
+                .all(|line| line.chars().count() <= BODY_WIDTH)
+        );
+        assert_eq!(wrapped("  Short.\n"), "Short.");
+
+        // A word that cannot be broken gets a line of its own.
+        let url = format!("https://example.com/{}", "a".repeat(BODY_WIDTH));
+        assert_eq!(
+            wrapped(&format!("See {url} for it.")),
+            format!("See\n{url}\nfor it.")
+        );
+        // A code span is not broken, so a line ends early before one that does not fit.
+        let filler = "x".repeat(70);
+        assert_eq!(
+            wrapped(&format!("{filler} sets `annex-ignore = true` there `x`.")),
+            format!("{filler} sets\n`annex-ignore = true` there `x`.")
+        );
+        // The width counts characters, and these are two bytes each.
+        let word = "\u{e9}".repeat(43);
+        assert_eq!(
+            wrapped(&format!("{word} {word} {word}")),
+            format!("{word} {word}\n{word}")
+        );
+    }
+
+    #[test]
+    fn a_wrapped_line_does_not_start_with_a_markdown_block_marker() {
+        // Without the marker rule, each of these would be the first word of line 2.
+        let filler = "x".repeat(BODY_WIDTH - 2);
+        for marker in [
+            "-", "+", "*", "#", "##", ">", "1.", "12)", "---", "===", "~~~", "<div>",
+        ] {
+            let written = wrapped(&format!("{filler} a {marker} b"));
+            assert_eq!(written, format!("{filler} a {marker}\nb"), "{marker}");
+        }
+        // A fence mark opens a code span as well, which keeps what follows with it.
+        let fence = format!("{filler} a ```sh b");
+        assert_eq!(wrapped(&fence), fence);
+        for word in ["-x", "1.5", "a.", "*bold*", "#1"] {
+            let written = wrapped(&format!("{filler} a {word} b"));
+            assert_eq!(written, format!("{filler} a\n{word} b"), "{word}");
+        }
+    }
+
+    #[test]
+    fn lines_that_the_writer_broke_are_kept() {
+        let long = "word ".repeat(30);
+        let long = long.trim();
+        let list = format!("The steps:\n- {long}\n- two");
+        assert_eq!(wrapped(&list), list);
+        let fenced = format!("{long}\n\n```\n{long}\n```");
+        assert_eq!(wrapped(&fenced), fenced);
+        let indented = format!("Run:\n\n    {long}");
+        assert_eq!(wrapped(&indented), indented);
+        // A paragraph of one line is wrapped where another paragraph follows it.
+        let two = wrapped(&format!("{long}\n\n{long}"));
+        let paragraphs: Vec<&str> = two.split("\n\n").collect();
+        assert_eq!(paragraphs.len(), 2, "{two}");
+        for paragraph in paragraphs {
+            assert_eq!(paragraph.lines().count(), 2, "{paragraph}");
+            assert_eq!(paragraph.replace('\n', " "), long);
+        }
+        assert!(two.lines().all(|line| line.chars().count() <= BODY_WIDTH));
     }
 
     #[test]

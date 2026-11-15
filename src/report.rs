@@ -1,9 +1,12 @@
 //! How `epistem check` reports its findings: as text or as JSON, and whether the run
 //! fails.
 
+use std::fmt::Write as _;
+
 use serde::Serialize;
 
 use crate::check::{Finding, Severity};
+use crate::docs::{DOC_SIZE, Exempt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Format {
@@ -18,6 +21,8 @@ pub(crate) struct Report<'a> {
     findings: &'a [Finding],
     errors: usize,
     warnings: usize,
+    /// The files that a tag exempts from a check.
+    exempt: &'a [Exempt],
 }
 
 fn counted(count: usize, noun: &str) -> String {
@@ -29,7 +34,7 @@ fn counted(count: usize, noun: &str) -> String {
 }
 
 impl<'a> Report<'a> {
-    pub(crate) fn new(findings: &'a [Finding]) -> Self {
+    pub(crate) fn new(findings: &'a [Finding], exempt: &'a [Exempt]) -> Self {
         let errors = findings
             .iter()
             .filter(|finding| finding.severity == Severity::Error)
@@ -38,6 +43,7 @@ impl<'a> Report<'a> {
             findings,
             errors,
             warnings: findings.len() - errors,
+            exempt,
         }
     }
 
@@ -52,11 +58,21 @@ impl<'a> Report<'a> {
             Format::Text => {
                 let mut lines: Vec<String> =
                     self.findings.iter().map(ToString::to_string).collect();
-                lines.push(format!(
+                let mut counts = format!(
                     "{}, {}",
                     counted(self.errors, "error"),
                     counted(self.warnings, "warning")
-                ));
+                );
+                // Said in every run, so that an exemption is not forgotten.
+                if !self.exempt.is_empty() {
+                    // Writing to a String cannot fail.
+                    let _ = write!(
+                        counts,
+                        ", {} exempt from {DOC_SIZE}",
+                        counted(self.exempt.len(), "doc")
+                    );
+                }
+                lines.push(counts);
                 lines.join("\n") + "\n"
             }
             Format::Json => {
@@ -102,13 +118,13 @@ mod tests {
     fn text_is_one_line_per_finding_and_then_the_counts() {
         let findings = findings();
         assert_eq!(
-            Report::new(&findings).render(Format::Text),
+            Report::new(&findings, &[]).render(Format::Text),
             "epistem/a.md: error: the file is \"big\" [budget]\n\
              epistem/b.md: warning: stem 1: expired [stem-expired]\n\
              1 error, 1 warning\n"
         );
         assert_eq!(
-            Report::new(&[]).render(Format::Text),
+            Report::new(&[], &[]).render(Format::Text),
             "0 errors, 0 warnings\n"
         );
     }
@@ -117,26 +133,48 @@ mod tests {
     fn json_is_one_object_with_the_findings_and_the_counts() {
         let findings = findings();
         assert_eq!(
-            Report::new(&findings).render(Format::Json),
+            Report::new(&findings, &[]).render(Format::Json),
             "{\"findings\":[\
              {\"severity\":\"error\",\"check\":\"budget\",\"location\":\"epistem/a.md\",\"message\":\"the file is \\\"big\\\"\"},\
              {\"severity\":\"warning\",\"check\":\"stem-expired\",\"location\":\"epistem/b.md\",\"message\":\"stem 1: expired\"}\
-             ],\"errors\":1,\"warnings\":1}\n"
+             ],\"errors\":1,\"warnings\":1,\"exempt\":[]}\n"
         );
         assert_eq!(
-            Report::new(&[]).render(Format::Json),
-            "{\"findings\":[],\"errors\":0,\"warnings\":0}\n"
+            Report::new(&[], &[]).render(Format::Json),
+            "{\"findings\":[],\"errors\":0,\"warnings\":0,\"exempt\":[]}\n"
         );
+    }
+
+    #[test]
+    fn exempt_files_are_counted_in_the_text_and_listed_in_the_json() {
+        let exempt = [Exempt {
+            path: "docs/bring-up.md".to_owned(),
+            check: DOC_SIZE,
+            lines: 494,
+            reason: "one procedure".to_owned(),
+        }];
+        let report = Report::new(&[], &exempt);
+        assert_eq!(
+            report.render(Format::Text),
+            "0 errors, 0 warnings, 1 doc exempt from doc-size\n"
+        );
+        assert_eq!(
+            report.render(Format::Json),
+            "{\"findings\":[],\"errors\":0,\"warnings\":0,\"exempt\":[\
+             {\"path\":\"docs/bring-up.md\",\"check\":\"doc-size\",\"lines\":494,\"reason\":\"one procedure\"}]}\n"
+        );
+        // An exemption alone does not fail a run.
+        assert!(!report.fails(true));
     }
 
     #[test]
     fn warnings_fail_only_a_strict_run() {
         let findings = findings();
         let warning_only = &findings[1..];
-        assert!(Report::new(&findings).fails(false));
-        assert!(!Report::new(warning_only).fails(false));
-        assert!(Report::new(warning_only).fails(true));
-        assert!(!Report::new(&[]).fails(true));
+        assert!(Report::new(&findings, &[]).fails(false));
+        assert!(!Report::new(warning_only, &[]).fails(false));
+        assert!(Report::new(warning_only, &[]).fails(true));
+        assert!(!Report::new(&[], &[]).fails(true));
     }
 
     #[test]

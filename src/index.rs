@@ -83,6 +83,36 @@ fn fence(line: &str) -> Option<(char, usize, &str)> {
     (length >= 3).then(|| (marker, length, &rest[length..]))
 }
 
+/// Which lines of a Markdown text are code: a fence line, or a line of a fenced block.
+#[derive(Debug, Default)]
+pub(crate) struct Fences {
+    /// The character and length of the fence that is open. Markdown closes a fence only
+    /// with the same character, at least as long, and nothing after it.
+    open: Option<(char, usize)>,
+}
+
+impl Fences {
+    /// Whether `line` is code. The lines of a text are given in order, one per call.
+    pub(crate) fn is_code(&mut self, line: &str) -> bool {
+        let Some((marker, length, rest)) = fence(line) else {
+            return self.open.is_some();
+        };
+        match self.open {
+            // Backticks after the run make it inline code, which opens nothing.
+            None if marker == '~' || !rest.contains('`') => {
+                self.open = Some((marker, length));
+            }
+            Some((opened, opened_length))
+                if marker == opened && length >= opened_length && rest.trim().is_empty() =>
+            {
+                self.open = None;
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
 /// The byte range of the block in `text`, from the start of the [`BEGIN`] line to the
 /// end of the [`END`] marker. `None` when `text` has neither marker.
 ///
@@ -91,29 +121,12 @@ fn fence(line: &str) -> Option<(char, usize, &str)> {
 fn find(text: &str) -> Result<Option<(usize, usize)>, String> {
     let mut begin = None;
     let mut end = None;
-    // The character and length of the fence that is open, as CommonMark closes a fence
-    // only with the same character, at least as long, and nothing after it.
-    let mut open_fence: Option<(char, usize)> = None;
+    let mut fences = Fences::default();
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let start = offset;
         offset += line.len();
-        if let Some((marker, length, rest)) = fence(line) {
-            match open_fence {
-                // Backticks after the run make it inline code, which opens nothing.
-                None if marker == '~' || !rest.contains('`') => {
-                    open_fence = Some((marker, length));
-                }
-                Some((opened, opened_length))
-                    if marker == opened && length >= opened_length && rest.trim().is_empty() =>
-                {
-                    open_fence = None;
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if open_fence.is_some() {
+        if fences.is_code(line) {
             continue;
         }
         let trimmed = line.trim();
@@ -226,14 +239,16 @@ mod tests {
              Record what you learn";
         assert!(block.contains(expected_middle), "{block}");
         assert!(block.starts_with("<!-- epistem:begin -->\n## Project knowledge\n\n"));
-        // The sentences that were measured stay word for word, and the commands that
-        // write evidence are named after them.
+        // The invitation to write stays word for word as it was measured. The sentence
+        // after it says which facts need a record, and the commands that write evidence
+        // are named last.
         assert!(block.contains(
             "Record what you learn while working on a task so that later agents do not have to\n\
-             rediscover it. Add a record only for a finding that took effort to establish, is not\n\
-             evident from the code, and is likely to be needed again. `epistem new` creates one.\n\
-             Evidence is added with `epistem stem add` and rechecked with `epistem stem refresh`,\n"
+             rediscover it. A fact needs a record when it took investigation to establish or can stop\n\
+             being true, including a result seen during the task, and `epistem new` creates one. What\n\
+             a tool's own documentation states gets a link. Evidence is added with `epistem stem add`\n"
         ));
+        assert!(!block.contains("Add a record only for"), "{block}");
         assert!(block.ends_with("is recorded is what was printed.\n<!-- epistem:end -->"));
         assert!(block.contains("Records are in `epistem/`, one file per topic."));
         assert!(!block.contains("{{"), "{block}");

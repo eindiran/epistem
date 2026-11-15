@@ -2,14 +2,14 @@
 
 Configuration for running `epistem check` before each commit, from the hooks of an agent
 harness, and in CI. `epistem check --help` describes the flags, and
-[design.md](design.md) lists the checks and exit codes.
+[checks.md](checks.md) lists the checks and exit codes.
 
 ## Interface
 
 | Run | Reads | Prints | Exit code |
 | --- | --- | --- | --- |
 | `epistem check` | The work tree | Findings and a count on standard output | 0 pass, 1 fail, 2 could not run |
-| `epistem check --staged` | The git index: records, `AGENTS.md`, and the files that `source` stems cite | The same | The same |
+| `epistem check --staged` | The git index: records, `AGENTS.md`, the files that `source` stems cite, and the docs | The same | The same |
 | `epistem check --agent-hook` | The work tree, and the hook's JSON input on standard input | Nothing on a pass. On a failure, or when the check could not run, the findings or the error on standard error | 0 pass, 2 otherwise. 0 for an agent that was already held |
 | `epistem list --state needs-recheck` | The work tree | One line per record that needs a recheck, then a line that points to `epistem show <id>`. Nothing when there are none | 0 |
 
@@ -17,7 +17,8 @@ harness, and in CI. `epistem check --help` describes the flags, and
   store and passes, so a hook set up for every repository does not fail there. With
   `--agent-hook`, so does a directory that is in no repository.
 - `--format json` prints one object: `findings` (each with `severity`, `check`,
-  `location`, `message`), `errors`, and `warnings`.
+  `location`, `message`), `errors`, `warnings`, and `exempt`, the docs that an
+  `epistem:ignore` tag exempts ([checks.md](checks.md)).
 - A warning fails the run only with `--strict`.
 - A commit records the index. Without `--staged`, a hook can pass a commit that holds a
   broken record whose fix is unstaged, and can refuse one over an untracked draft.
@@ -181,8 +182,9 @@ epistem check --strict --base "$(git merge-base origin/<branch> HEAD)"
   annexed files as they are there.
 - When the store is in the work tree and none of it is staged, the run says so, names
   `git add epistem AGENTS.md`, and exits with 0.
-- A `source` stem's file has to be staged with the record. A file that is in the work
-  tree and not in the index is reported with `git add <path>` as the fix.
+- A `source` stem's file has to be staged with the record, unless the stem has `rev` and
+  reads a commit. A file that is in the work tree and not in the index is reported with
+  `git add <path>` as the fix.
 - A record and the block that lists it have to be staged together. When only one is,
   the `index-block` finding names the file to `git add`. A record added with
   `git add --intent-to-add` counts as not staged, as the commit leaves it out.

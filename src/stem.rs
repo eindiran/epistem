@@ -19,7 +19,7 @@ use crate::git;
 use crate::provenance::{DEFAULT_EXPIRY_DAYS, FieldKind, Provenance, field_kind};
 use crate::record::{self, Parsed, Record, Stem, Value};
 use crate::spelling;
-use crate::state;
+use crate::state::{self, Cited};
 use crate::store::{RecordFile, Store, record_rel_path};
 
 /// Reads everything on standard input once, when a command needs it. `None` when
@@ -78,8 +78,14 @@ fn bad_lines(text: &str) -> Error {
     ))
 }
 
-/// The bytes of the file at `path`, which is relative to the repository root.
-fn read_cited(store: &Store, path: &str) -> Result<Vec<u8>, Error> {
+/// The bytes that a `source` stem cites: a file under the repository root, as it is or
+/// as a commit has it, or a commit's message.
+fn read_cited(store: &Store, cited: Cited) -> Result<Vec<u8>, Error> {
+    let Cited::File(path) = cited else {
+        return cited
+            .read(store.root(), store.root())
+            .map_err(|unreadable| invalid(unreadable.message));
+    };
     if !record::stays_inside(path) {
         return Err(invalid(format!(
             "`path` is `{path}`, which is not a path relative to the repository root"
@@ -89,15 +95,16 @@ fn read_cited(store: &Store, path: &str) -> Result<Vec<u8>, Error> {
     fs::read(&full).map_err(|source| Error::Read { path: full, source })
 }
 
-/// The text of `lines` in the file at `path`. One line is given without its indentation.
+/// The text of `lines` in what `cited` names. One line is given without its indentation.
 /// Several lines are kept as they are, so the quote reads like the file.
-fn quote_lines(store: &Store, path: &str, lines: Lines) -> Result<String, Error> {
-    let bytes = read_cited(store, path)?;
+fn quote_lines(store: &Store, cited: Cited, lines: Lines) -> Result<String, Error> {
+    let bytes = read_cited(store, cited)?;
     let text = String::from_utf8_lossy(&bytes);
     let all: Vec<&str> = text.lines().collect();
     if lines.last > all.len() {
         return Err(invalid(format!(
-            "`{path}` has {} lines, fewer than {}",
+            "{} has {} lines, fewer than {}",
+            cited.name(),
             all.len(),
             lines.last
         )));
@@ -200,6 +207,21 @@ fn judge_again(id: &str) -> String {
     )
 }
 
+/// Replaces the `rev` of a new `source` stem with the full id of the commit it names. A
+/// name such as `HEAD` comes to mean another commit, and the stem is to stay as written.
+fn pin_commit(store: &Store, fields: &mut BTreeMap<String, String>) -> Result<(), Error> {
+    let Some(rev) = fields.get("rev") else {
+        return Ok(());
+    };
+    let id = git::commit_id(store.root(), rev)?.ok_or_else(|| {
+        invalid(format!(
+            "`rev={rev}` does not name a commit in this repository"
+        ))
+    })?;
+    fields.insert("rev".to_owned(), id);
+    Ok(())
+}
+
 /// Fills in what the writer left to the command: the quote from `lines`, the digest for
 /// `sha256=auto`, and the dates the provenance requires.
 fn complete_fields(
@@ -209,6 +231,9 @@ fn complete_fields(
     lines: Option<&str>,
     today: Date,
 ) -> Result<(), Error> {
+    let field = |name: &str| fields.get(name).map(String::as_str);
+    let cited = Cited::new(field("rev"), field("path"));
+    let mut computed = Vec::new();
     if let Some(lines) = lines {
         if provenance != Provenance::Source {
             return Err(invalid(
@@ -220,19 +245,23 @@ fn complete_fields(
                 "`lines=` and `quote=` both give the quote: use one".to_owned(),
             ));
         }
-        let cited = fields
-            .get("path")
-            .ok_or_else(|| invalid("`lines=` needs `path=<file>`".to_owned()))?;
+        let cited = cited.ok_or_else(|| {
+            invalid(
+                "`lines=` needs `path=<file>`, or `rev=<commit>` to quote the commit's message"
+                    .to_owned(),
+            )
+        })?;
         let range = Lines::parse(lines).ok_or_else(|| bad_lines(lines))?;
-        let quote = quote_lines(store, cited, range)?;
-        fields.insert("quote".to_owned(), quote);
+        computed.push(("quote", quote_lines(store, cited, range)?));
     }
-    if fields.get("sha256").is_some_and(|value| value == "auto") {
-        let cited = fields
-            .get("path")
+    if field("sha256") == Some("auto") {
+        let file = cited
+            .filter(|cited| !matches!(cited, Cited::Message(_)))
             .ok_or_else(|| invalid("`sha256=auto` needs `path=<file>`".to_owned()))?;
-        let digest = state::sha256_hex(&read_cited(store, cited)?);
-        fields.insert("sha256".to_owned(), digest);
+        computed.push(("sha256", state::sha256_hex(&read_cited(store, file)?)));
+    }
+    for (name, value) in computed {
+        fields.insert(name.to_owned(), value);
     }
     let required = provenance.required();
     if required.contains(&"observed") && !fields.contains_key("observed") {
@@ -249,8 +278,8 @@ fn complete_fields(
     Ok(())
 }
 
-/// The fields of a new stem in the order to write them: the provenance first, then its
-/// required fields in the order of the spec's table, then the rest by name.
+/// The fields of a new stem in the order to write them: the provenance first, then the
+/// fields that [`Provenance::written_first`] lists, then the rest by name.
 fn in_writing_order(
     provenance: Provenance,
     fields: &BTreeMap<String, String>,
@@ -260,7 +289,7 @@ fn in_writing_order(
         Written::Text(provenance.name().to_owned()),
     )];
     let in_order = provenance
-        .required()
+        .written_first()
         .iter()
         .copied()
         .chain(fields.keys().map(String::as_str))
@@ -307,7 +336,12 @@ pub(crate) fn add(
     let path = record_rel_path(id);
     let not_added = format!("the stem was not added to {path}");
 
-    if provenance == Provenance::Source
+    // A file in the work tree has to be one that a commit can hold. A stem with `rev`
+    // reads a file that a commit holds already.
+    let pinned = provenance == Provenance::Source && fields.contains_key("rev");
+    if pinned {
+        pin_commit(store, &mut fields)?;
+    } else if provenance == Provenance::Source
         && let Some(cited) = fields.get("path")
         && record::stays_inside(cited)
         && let Some(reason) = check::uncommittable_reason(store.root(), cited)?
@@ -343,6 +377,7 @@ pub(crate) fn add(
     let label = record::stem_label(number, Some(provenance));
     writeln!(out, "added {label} to {path}").map_err(Error::Output)?;
     if provenance == Provenance::Source
+        && !pinned
         && let Some(cited) = fields.get("path")
         && git::tracked(store.root(), &[cited.as_str()])?.is_empty()
     {
@@ -352,10 +387,30 @@ pub(crate) fn add(
         )
         .map_err(Error::Output)?;
     }
-    if before.record.confidence.is_some() && number > 1 {
+    if before.record.confidence.is_some()
+        && asks_for_judgment(store, id, parsed.record.assessed, stem)?
+    {
         writeln!(out, "{}", judge_again(id)).map_err(Error::Output)?;
     }
     Ok(())
+}
+
+/// Whether `epistem check` asks for the confidence of the record `id` to be judged again
+/// now that `added` is one of its stems. It compares the stems with the record at `HEAD`,
+/// so a record that no commit holds yet is not asked about: its confidence was given
+/// with the record. A judgment dated `assessed`, before the stem was observed, is asked
+/// about in either case.
+fn asks_for_judgment(
+    store: &Store,
+    id: &str,
+    assessed: Option<Date>,
+    added: &Stem,
+) -> Result<bool, Error> {
+    let observed = added.text("observed").and_then(date::parse);
+    let outdated = assessed
+        .zip(observed)
+        .is_some_and(|(assessed, observed)| assessed < observed);
+    Ok(outdated || git::file_at(store.root(), "HEAD", &record_rel_path(id))?.is_some())
 }
 
 /// The table of a longest common subsequence has one cell per pair of lines. Past this
@@ -531,15 +586,21 @@ fn recheck_source(
     accept: bool,
     out: &mut dyn Write,
 ) -> Result<Option<Found>, Error> {
-    let path = stem
-        .text("path")
-        .ok_or_else(|| invalid(format!("{label} has no valid `path`")))?;
+    let cited = Cited::of(stem).ok_or_else(|| {
+        invalid(format!(
+            "{label} has neither a valid `path` nor a valid `rev`"
+        ))
+    })?;
+    let name = cited.name();
     // Under another letter case the file opens on one file system and not on another,
     // so it is not read under the cited name.
-    if let Some(reason) = spelling::misspelled(store.root(), path) {
+    if let Cited::File(path) = cited
+        && let Some(reason) = spelling::misspelled(store.root(), path)
+    {
         return Err(invalid(format!("{label}: {reason}")));
     }
-    let digest = || Ok::<_, Error>(state::sha256_hex(&read_cited(store, path)?));
+    let digest = || Ok::<_, Error>(state::sha256_hex(&read_cited(store, cited)?));
+    let has_quote = stem.text("quote").is_some();
     let only_digest = state::holds_only_a_digest(stem);
     let mut fields = Vec::new();
 
@@ -551,14 +612,19 @@ fn recheck_source(
                 "{label} holds a digest and no quote: record the new digest with `--accept`, not with `lines=`"
             )));
         }
+        if !has_quote {
+            return Err(invalid(format!(
+                "{label} says that a text is absent and holds no quote, so `lines=` has nothing to replace"
+            )));
+        }
         let range = Lines::parse(lines).ok_or_else(|| bad_lines(lines))?;
-        let new = quote_lines(store, path, range)?;
+        let new = quote_lines(store, cited, range)?;
         let old = stem.text("quote").unwrap_or_default();
         let confirmed = state::normalize(old) == state::normalize(&new);
         if confirmed {
             say(
                 out,
-                &format!("{label}: those lines of `{path}` are the quote"),
+                &format!("{label}: those lines of {name} are the quote"),
             )?;
         } else {
             say(out, &format!("{label}: the quote is replaced"))?;
@@ -573,9 +639,10 @@ fn recheck_source(
         return Ok(Some(Found { fields, confirmed }));
     }
 
-    let drift = state::source_drift(store.root(), stem);
+    let drift = state::source_drift(store.root(), store.root(), stem)
+        .map_err(|no_commit| invalid(format!("{label}: {no_commit}")))?;
     if drift.is_empty() {
-        say(out, &format!("{label}: `{path}` still matches"))?;
+        say(out, &format!("{label}: {name} still matches"))?;
         return Ok(Some(Found {
             fields,
             confirmed: true,
@@ -585,11 +652,18 @@ fn recheck_source(
         say(out, &format!("{label}: {line}"))?;
     }
     // A digest can be taken again from the file. A quote that left the file has to be
-    // pointed at.
-    if !only_digest {
+    // pointed at. A text that was absent and is there now leaves nothing to record.
+    if has_quote {
         say(
             out,
             "Nothing was changed. Give `lines=<n>-<m>` to quote the lines as they are now.",
+        )?;
+        return Ok(None);
+    }
+    if !only_digest {
+        say(
+            out,
+            "Nothing was changed. The claim rests on the text being absent: read it again and correct the record.",
         )?;
         return Ok(None);
     }
