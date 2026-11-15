@@ -301,6 +301,7 @@ fn init_and_draft(repo: &Repo) {
         "sleep-current",
         "--topic",
         "sleep current of the rev B board",
+        "--draft",
         "--stem",
         "measurement",
         "--stem",
@@ -557,10 +558,25 @@ fn artifact_add_refuses_what_it_cannot_store_as_an_artifact() {
     let bad_record = repo.epistem(&["artifact", "add", source, "--record", "Not A Slug"]);
     assert_eq!(bad_record.code, 2, "{bad_record:?}");
 
-    repo.ok(&["artifact", "add", source, "--record", "sleep-current"]);
-    let again = repo.epistem(&["artifact", "add", source, "--record", "sleep-current"]);
-    assert_eq!(again.code, 2, "{again:?}");
-    assert!(again.stderr.contains("already exists"), "{again:?}");
+    // Adding the same content again changes nothing and prints the same lines.
+    let first = repo.ok(&["artifact", "add", source, "--record", "sleep-current"]);
+    let again = repo.ok(&["artifact", "add", source, "--record", "sleep-current"]);
+    assert_eq!(again.stdout, first.stdout);
+    assert!(
+        first
+            .stdout
+            .starts_with("artifact = \".artifacts/sleep-current/")
+    );
+    // Other content under the same name is refused.
+    let original = fs::read(source).unwrap();
+    fs::write(source, b"other bytes").unwrap();
+    let other = repo.epistem(&["artifact", "add", source, "--record", "sleep-current"]);
+    assert_eq!(other.code, 2, "{other:?}");
+    assert!(
+        other.stderr.contains("already exists with other content"),
+        "{other:?}"
+    );
+    fs::write(source, original).unwrap();
 
     // A file placed in the store by hand is annexed where it is.
     repo.write("epistem/.artifacts/sleep-current/second.bin", "more bytes");
@@ -691,7 +707,7 @@ fn changed_stems_with_the_same_confidence_are_an_error() {
         "epistem/batch-limit.md",
         &record_text("batch-limit", "medium", &rewritten),
     );
-    let unchanged = "epistem/batch-limit.md: error: its stems changed since HEAD while `confidence` (`medium`) and `assessed` did not: judge the confidence against the stems again, then change it or set `assessed` to today, adding the field if the record has none [confidence-unchanged]\n\
+    let unchanged = "epistem/batch-limit.md: error: its stems changed since HEAD while `confidence` (`medium`) and `assessed` did not: judge the confidence against the stems again, then run `epistem assess batch-limit`, with `--confidence <level>` when the value changes [confidence-unchanged]\n\
                      1 error, 0 warnings\n";
     let run = repo.epistem(&["check"]);
     assert_eq!(run.code, 1, "{run:?}");
@@ -759,7 +775,7 @@ fn a_quote_that_left_its_file_fails_the_check_and_marks_the_record() {
     assert_eq!(run.code, 1, "{run:?}");
     assert_eq!(
         run.stdout,
-        "epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.py` [source-drift]\n1 error, 0 warnings\n"
+        "epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.py`: quote the file again with `epistem stem refresh batch-limit 1 lines=<n>-<m>` [source-drift]\n1 error, 0 warnings\n"
     );
     assert_eq!(
         repo.ok(&["list"]).stdout,
@@ -784,7 +800,7 @@ fn a_stem_past_its_expiry_date_is_a_warning() {
     let run = repo.ok(&["check"]);
     assert_eq!(
         run.stdout,
-        "epistem/batch-limit.md: warning: stem 1 (command): expired on 2026-12-01 [stem-expired]\n0 errors, 1 warning\n"
+        "epistem/batch-limit.md: warning: stem 1 (command): expired on 2026-12-01: run the command again and pipe its output to `epistem stem refresh batch-limit 1` [stem-expired]\n0 errors, 1 warning\n"
     );
     assert!(
         repo.ok(&["list"])
@@ -885,7 +901,7 @@ fn commands_work_from_a_subdirectory_a_worktree_and_with_root() {
 fn new_refuses_a_bad_id_and_an_existing_record() {
     let repo = Repo::new();
     repo.ok(&["init"]);
-    let bad = repo.epistem(&["new", "Sleep_Current", "--topic", "t"]);
+    let bad = repo.epistem(&["new", "Sleep_Current", "--topic", "t", "--draft"]);
     assert_eq!(bad.code, 2, "{bad:?}");
     assert!(bad.stderr.contains("is not a valid record id"), "{bad:?}");
 
@@ -898,13 +914,14 @@ fn new_refuses_a_bad_id_and_an_existing_record() {
         "low",
         "--recheck",
         "Measure it.",
+        "--draft",
     ]);
     let before = repo.read("epistem/sleep-current.md");
     assert!(
         before.contains("confidence = \"low\"\nrecheck = \"Measure it.\"\n"),
         "{before}"
     );
-    let again = repo.epistem(&["new", "sleep-current", "--topic", "another"]);
+    let again = repo.epistem(&["new", "sleep-current", "--topic", "another", "--draft"]);
     assert_eq!(again.code, 2, "{again:?}");
     assert!(
         again
@@ -1254,8 +1271,8 @@ fn records_come_in_id_order_in_list_index_and_check() {
 
     assert_eq!(
         repo.ok(&["check"]).stdout,
-        "epistem/annex.md: warning: stem 1 (command): expired on 2026-11-01 [stem-expired]\n\
-         epistem/annex-linux.md: warning: stem 1 (command): expired on 2026-11-01 [stem-expired]\n\
+        "epistem/annex.md: warning: stem 1 (command): expired on 2026-11-01: run the command again and pipe its output to `epistem stem refresh annex 1` [stem-expired]\n\
+         epistem/annex-linux.md: warning: stem 1 (command): expired on 2026-11-01: run the command again and pipe its output to `epistem stem refresh annex-linux 1` [stem-expired]\n\
          0 errors, 2 warnings\n"
     );
 }
@@ -1308,6 +1325,10 @@ fn the_measurement_script_runs_against_the_built_binary() {
     let runs = sections.map(|(section, expected)| {
         let child = Command::new(MEASURE_SCRIPT)
             .args([section, env!("CARGO_BIN_EXE_epistem")])
+            // As from the hook of a commit. The script has to drop these, or its
+            // repositories would use an index that is not theirs.
+            .env("GIT_INDEX_FILE", "/nonexistent/index")
+            .env("GIT_PREFIX", "nowhere/")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -1377,7 +1398,13 @@ fn the_staged_check_reads_what_the_commit_records() {
 #[test]
 fn an_untracked_draft_does_not_fail_the_staged_check() {
     let (repo, _) = committed_store();
-    repo.ok(&["new", "draft", "--topic", "something half written"]);
+    repo.ok(&[
+        "new",
+        "draft",
+        "--topic",
+        "something half written",
+        "--draft",
+    ]);
 
     let work_tree = repo.epistem(&["check"]);
     assert_eq!(work_tree.code, 1, "{work_tree:?}");
@@ -1385,7 +1412,11 @@ fn an_untracked_draft_does_not_fail_the_staged_check() {
         work_tree.checks().contains(&"record-format"),
         "{work_tree:?}"
     );
-    assert!(work_tree.checks().contains(&"index-block"), "{work_tree:?}");
+    // `new` listed the draft in the block, which is an unstaged edit of `AGENTS.md`.
+    assert!(
+        repo.read("AGENTS.md")
+            .contains("- `epistem/draft.md`: something half written\n")
+    );
     assert_eq!(
         repo.ok(&["check", "--staged"]).stdout,
         "0 errors, 0 warnings\n"
@@ -1435,7 +1466,7 @@ fn the_staged_check_reads_cited_files_and_the_block_from_the_index() {
     assert_eq!(staged.code, 1, "{staged:?}");
     assert_eq!(
         staged.stdout,
-        "epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.py` [source-drift]\n\
+        "epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.py`: quote the file again with `epistem stem refresh batch-limit 1 lines=<n>-<m>` [source-drift]\n\
          1 error, 0 warnings\n"
     );
     repo.git(&["add", "src/limits.py"]);
@@ -1445,7 +1476,7 @@ fn the_staged_check_reads_cited_files_and_the_block_from_the_index() {
     let staged = repo.epistem(&["check", "--staged"]);
     assert_eq!(
         staged.stdout,
-        "epistem/batch-limit.md: error: stem 1 (source): `src/limits.py` does not exist [source-drift]\n\
+        "epistem/batch-limit.md: error: stem 1 (source): `src/limits.py` does not exist: quote the file again with `epistem stem refresh batch-limit 1 lines=<n>-<m>` [source-drift]\n\
          1 error, 0 warnings\n"
     );
     repo.git(&["add", "src/limits.py"]);
@@ -1538,14 +1569,14 @@ fn findings_are_printed_as_json_and_a_strict_run_fails_on_a_warning() {
     let json = repo.ok(&["check", "--format", "json"]);
     assert_eq!(
         json.stdout,
-        "{\"findings\":[{\"severity\":\"warning\",\"check\":\"stem-expired\",\"location\":\"epistem/batch-limit.md\",\"message\":\"stem 1 (command): expired on 2026-11-01\"}],\"errors\":0,\"warnings\":1}\n"
+        "{\"findings\":[{\"severity\":\"warning\",\"check\":\"stem-expired\",\"location\":\"epistem/batch-limit.md\",\"message\":\"stem 1 (command): expired on 2026-11-01: run the command again and pipe its output to `epistem stem refresh batch-limit 1`\"}],\"errors\":0,\"warnings\":1}\n"
     );
 
     let strict = repo.epistem(&["check", "--strict"]);
     assert_eq!(strict.code, 1, "{strict:?}");
     assert_eq!(
         strict.stdout,
-        "epistem/batch-limit.md: warning: stem 1 (command): expired on 2026-11-01 [stem-expired]\n\
+        "epistem/batch-limit.md: warning: stem 1 (command): expired on 2026-11-01: run the command again and pipe its output to `epistem stem refresh batch-limit 1` [stem-expired]\n\
          0 errors, 1 warning\n"
     );
 }
@@ -1695,9 +1726,20 @@ fn list_can_be_limited_to_one_state() {
     repo.record("guess", "");
     repo.record("measured", &command_stem("batch: 100", "2026-12-01"));
 
+    // The listing a session-start hook shows ends by saying where the instructions are.
     assert_eq!(
         repo.ok(&["list", "--state", "needs-recheck"]).stdout,
-        "expired  [needs-recheck]  medium  topic of expired\n"
+        "expired  [needs-recheck]  medium  topic of expired\n\
+         `epistem show <id>` says how to recheck a record.\n"
+    );
+    let shown = repo.ok(&["show", "expired"]);
+    assert!(
+        shown.stdout.starts_with(
+            "expired [needs-recheck] confidence: medium\n\
+             - stem 1 (command): expired on 2026-11-01: run the command again and pipe its output to `epistem stem refresh expired 1`\n\
+             Recheck before relying on it: Run the recheck.\n"
+        ),
+        "{shown:?}"
     );
     assert_eq!(
         repo.ok(&["list", "--state", "hypothesis"]).stdout,
@@ -1731,7 +1773,7 @@ fn a_judgment_older_than_the_evidence_is_an_error() {
     assert_eq!(run.code, 1, "{run:?}");
     assert_eq!(
         run.stdout,
-        "epistem/batch-limit.md: error: `assessed` is 2026-10-31, before stem 1 (command) was observed on 2026-11-01: judge `confidence` against the stems again and set `assessed` to that day [confidence-outdated]\n\
+        "epistem/batch-limit.md: error: `assessed` is 2026-10-31, before stem 1 (command) was observed on 2026-11-01: judge `confidence` against the stems again, then run `epistem assess batch-limit` [confidence-outdated]\n\
          1 error, 0 warnings\n"
     );
     repo.write("epistem/batch-limit.md", &assessed_on("2026-11-01"));
@@ -1906,4 +1948,809 @@ fn a_git_annex_failure_is_reported_in_one_line() {
         "{run:?}"
     );
     assert!(run.stderr.contains(".noannex"), "{run:?}");
+}
+
+/// The line that follows a change of evidence in a record that has a confidence.
+fn judge_again(id: &str) -> String {
+    format!(
+        "Judge the confidence against the stems, then run `epistem assess {id}`, with `--confidence <level>` when the value changes.\n"
+    )
+}
+
+/// The line that follows a recheck that recorded other evidence than the stem held.
+fn read_the_claim_again(id: &str) -> String {
+    format!(
+        "The claim in the body of epistem/{id}.md was written for the old evidence: read it again and correct it if it no longer holds.\n"
+    )
+}
+
+#[test]
+fn a_source_stem_is_added_by_quoting_lines_of_the_file() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    // Line 2 needs escapes in a basic TOML string, which is where hand-written stems fail.
+    let pattern = r#"ORDER_ID = re.compile(r"^ord-(\d{6})\s*\"?$")"#;
+    repo.write(
+        "src/orders.py",
+        &format!("import re\n    {pattern}\n\ndef parse(text):\n    return ORDER_ID.match(text)\n"),
+    );
+    repo.ok(&[
+        "new",
+        "order-id",
+        "--topic",
+        "the format of an order id",
+        "--confidence",
+        "high",
+        "--recheck",
+        "Read the pattern.",
+        "--claim",
+        "An order id is `ord-` and six digits.",
+    ]);
+
+    let added = repo.ok(&[
+        "stem",
+        "add",
+        "order-id",
+        "source",
+        "path=src/orders.py",
+        "lines=2",
+    ]);
+    assert_eq!(
+        added.stdout,
+        "added stem 1 (source) to epistem/order-id.md\n"
+    );
+    let record = repo.read("epistem/order-id.md");
+    assert!(
+        record.contains(&format!(
+            "\n[[stem]]\nprovenance = \"source\"\npath = \"src/orders.py\"\nquote = '{pattern}'\n+++\n"
+        )),
+        "{record}"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    // Several lines keep their indentation, and the digest is computed.
+    let added = repo.ok(&[
+        "stem",
+        "add",
+        "order-id",
+        "source",
+        "path=src/orders.py",
+        "lines=4-5",
+        "sha256=auto",
+    ]);
+    assert_eq!(
+        added.stdout,
+        format!(
+            "added stem 2 (source) to epistem/order-id.md\n{}",
+            judge_again("order-id")
+        )
+    );
+    let record = repo.read("epistem/order-id.md");
+    assert!(
+        record.contains(
+            "quote = '''\ndef parse(text):\n    return ORDER_ID.match(text)\n'''\nsha256 = \""
+        ),
+        "{record}"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    let past_the_end = repo.epistem(&[
+        "stem",
+        "add",
+        "order-id",
+        "source",
+        "path=src/orders.py",
+        "lines=9",
+    ]);
+    assert_eq!(past_the_end.code, 2, "{past_the_end:?}");
+    assert_eq!(
+        past_the_end.stderr,
+        "epistem: `src/orders.py` has 5 lines, fewer than 9\n"
+    );
+}
+
+#[test]
+fn a_command_stem_takes_its_output_from_standard_input() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.ok(&[
+        "new",
+        "git-version",
+        "--topic",
+        "the git version here",
+        "--draft",
+    ]);
+    let output = "git version 2.56.1\nwith \"quotes\" and a \\ backslash\n";
+    let added = repo.epistem_fed(
+        &repo.root,
+        &["stem", "add", "git-version", "command", "run=git --version"],
+        output,
+    );
+    assert_eq!(added.code, 0, "{added:?}");
+    assert_eq!(
+        added.stdout,
+        "added stem 1 (command) to epistem/git-version.md\n"
+    );
+    let record = repo.read("epistem/git-version.md");
+    assert!(
+        record.contains(&format!(
+            "\n[[stem]]\nprovenance = \"command\"\nrun = \"git --version\"\noutput = '''\n{output}'''\nobserved = \"2026-11-14\"\nexpires = \"2026-12-14\"\n+++\n"
+        )),
+        "{record}"
+    );
+
+    // epistem does not run the command, so without the output there is no stem.
+    let nothing_piped =
+        repo.epistem(&["stem", "add", "git-version", "command", "run=git --version"]);
+    assert_eq!(nothing_piped.code, 2, "{nothing_piped:?}");
+    assert!(
+        nothing_piped
+            .stderr
+            .contains("epistem does not run the command"),
+        "{nothing_piped:?}"
+    );
+    assert_eq!(repo.read("epistem/git-version.md"), record);
+
+    // `output=` and the dates can be given, and `expires` follows `observed`.
+    repo.ok(&[
+        "stem",
+        "add",
+        "git-version",
+        "command",
+        "run=uname",
+        "output=Darwin",
+        "observed=2026-11-10",
+    ]);
+    let record = repo.read("epistem/git-version.md");
+    assert!(
+        record.ends_with(
+            "run = \"uname\"\noutput = \"Darwin\"\nobserved = \"2026-11-10\"\nexpires = \"2026-12-10\"\n+++\n"
+        ),
+        "{record}"
+    );
+}
+
+#[test]
+fn a_stem_that_would_be_invalid_is_not_added() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.ok(&[
+        "new",
+        "policy",
+        "--topic",
+        "who approves a release",
+        "--draft",
+    ]);
+    let before = repo.read("epistem/policy.md");
+
+    let missing = repo.epistem(&["stem", "add", "policy", "message", "who=Ana", "color=red"]);
+    assert_eq!(missing.code, 2, "{missing:?}");
+    assert_eq!(
+        missing.stderr,
+        "epistem: the stem was not added to epistem/policy.md:\n\
+         stem 1 (message): unknown field `color`\n\
+         stem 1 (message): missing required field `where`\n\
+         stem 1 (message): missing required field `quote`\n"
+    );
+    assert_eq!(repo.read("epistem/policy.md"), before);
+
+    let cases: [(&[&str], &str); 7] = [
+        (&["policy", "message", "who"], "write it as name=value"),
+        (
+            &["policy", "message", "who=a", "who=b"],
+            "`who` is given twice",
+        ),
+        (
+            &["policy", "command", "run=x", "output=y", "lines=1"],
+            "is for a `source` stem",
+        ),
+        (
+            &["policy", "source", "lines=1"],
+            "`lines=` needs `path=<file>`",
+        ),
+        (
+            &["policy", "source", "path=a.txt", "lines=one"],
+            "is not a line number",
+        ),
+        (
+            &["policy", "source", "path=../a.txt", "lines=1"],
+            "not a path relative to the repository root",
+        ),
+        (&["absent", "record", "id=policy"], "no record `absent`"),
+    ];
+    for (arguments, expected) in cases {
+        let run = repo.epistem(&[&["stem", "add"], arguments].concat());
+        assert_eq!(run.code, 2, "{arguments:?}: {run:?}");
+        assert!(run.stderr.contains(expected), "{arguments:?}: {run:?}");
+    }
+    assert_eq!(repo.read("epistem/policy.md"), before);
+
+    // A measurement's count is written as a number.
+    repo.ok(&[
+        "stem",
+        "add",
+        "policy",
+        "measurement",
+        "instrument=stopwatch",
+        "method=one run",
+        "value=3 s",
+        "uncertainty=1 s",
+        "samples=2",
+        "by=agent",
+    ]);
+    assert!(repo.read("epistem/policy.md").contains("\nsamples = 2\n"));
+}
+
+/// A committed record whose `command` stem expired: observed 2026-09-01 for 45 days,
+/// which is not the period a new stem gets.
+fn store_with_an_expired_stem(assessed: Option<&str>) -> Repo {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    let stem = command_stem("batch: 100", "2026-10-16").replace("2026-11-01", "2026-09-01");
+    let mut text = record_text("batch-limit", "medium", &stem);
+    if let Some(day) = assessed {
+        text = text.replace("recheck = ", &format!("assessed = \"{day}\"\nrecheck = "));
+    }
+    repo.write("epistem/batch-limit.md", &text);
+    repo.ok(&["index"]);
+    repo.commit_all("add the record");
+    repo
+}
+
+#[test]
+fn a_recheck_that_finds_the_same_output_needs_no_other_edit() {
+    let repo = store_with_an_expired_stem(None);
+    let expired = repo.ok(&["check"]);
+    assert_eq!(expired.checks(), ["stem-expired"]);
+    assert!(
+        expired
+            .stdout
+            .contains("`epistem stem refresh batch-limit 1`"),
+        "{expired:?}"
+    );
+
+    // A final newline or the lack of one is not a difference.
+    let refreshed = repo.epistem_fed(
+        &repo.root,
+        &["stem", "refresh", "batch-limit"],
+        "batch: 100\n",
+    );
+    assert_eq!(refreshed.code, 0, "{refreshed:?}");
+    assert_eq!(
+        refreshed.stdout,
+        "stem 1 (command): the output is the same as recorded\n\
+         `observed` is now 2026-11-14 and `expires` 2026-12-29\n"
+    );
+    let record = repo.read("epistem/batch-limit.md");
+    assert!(
+        record.contains(
+            "output = \"batch: 100\"\nobserved = \"2026-11-14\"\nexpires = \"2026-12-29\"\n"
+        ),
+        "{record}"
+    );
+    assert!(!record.contains("assessed"), "{record}");
+    // The dates moved and the evidence is what it was, so nothing asks for a judgment.
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn a_confirming_recheck_also_dates_the_judgment_when_the_record_has_one() {
+    let repo = store_with_an_expired_stem(Some("2026-09-01"));
+    let refreshed = repo.epistem_fed(
+        &repo.root,
+        &["stem", "refresh", "batch-limit", "1"],
+        "batch: 100",
+    );
+    assert_eq!(refreshed.code, 0, "{refreshed:?}");
+    assert_eq!(
+        refreshed.stdout,
+        "stem 1 (command): the output is the same as recorded\n\
+         `observed` is now 2026-11-14 and `expires` 2026-12-29\n\
+         `assessed` is now 2026-11-14: the same evidence supports the same confidence\n"
+    );
+    assert!(
+        repo.read("epistem/batch-limit.md")
+            .contains("confidence = \"medium\"\nassessed = \"2026-11-14\"\nrecheck = ")
+    );
+    // Without that, the judgment would be older than the evidence.
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn a_recheck_that_finds_other_output_changes_nothing_until_it_is_accepted() {
+    let repo = store_with_an_expired_stem(Some("2026-09-01"));
+    let before = repo.read("epistem/batch-limit.md");
+    let arguments = ["stem", "refresh", "batch-limit"];
+
+    let differs = repo.epistem_fed(&repo.root, &arguments, "batch: 50\n");
+    assert_eq!(differs.code, 1, "{differs:?}");
+    assert_eq!(
+        differs.stdout,
+        "stem 1 (command): the output differs from the record\n\
+         - batch: 100\n\
+         + batch: 50\n\
+         Nothing was changed. Run it again with `--accept` to record this output.\n"
+    );
+    assert_eq!(repo.read("epistem/batch-limit.md"), before);
+
+    let accepted = repo.epistem_fed(
+        &repo.root,
+        &[&arguments[..], &["--accept"]].concat(),
+        "batch: 50\n",
+    );
+    assert_eq!(accepted.code, 0, "{accepted:?}");
+    assert!(
+        accepted.stdout.ends_with(&format!(
+            "`observed` is now 2026-11-14 and `expires` 2026-12-29\n{}{}",
+            read_the_claim_again("batch-limit"),
+            judge_again("batch-limit")
+        )),
+        "{accepted:?}"
+    );
+    let record = repo.read("epistem/batch-limit.md");
+    assert!(
+        record.contains("output = '''\nbatch: 50\n'''\n"),
+        "{record}"
+    );
+    assert!(
+        record.contains("assessed = \"2026-09-01\""),
+        "the judgment is the writer's to date"
+    );
+
+    // New evidence has to be judged: the check says so until `assess` records it.
+    let unjudged = repo.epistem(&["check"]);
+    assert_eq!(unjudged.code, 1, "{unjudged:?}");
+    assert_eq!(
+        unjudged.checks(),
+        ["confidence-outdated", "confidence-unchanged"]
+    );
+    let assessed = repo.ok(&["assess", "batch-limit", "--confidence", "low"]);
+    assert_eq!(
+        assessed.stdout,
+        "epistem/batch-limit.md: `confidence` is `low` (was `medium`), `assessed` is 2026-11-14\n"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    let nothing_piped = repo.epistem(&arguments);
+    assert_eq!(nothing_piped.code, 2, "{nothing_piped:?}");
+    assert!(
+        nothing_piped
+            .stderr
+            .contains("epistem does not run the command"),
+        "{nothing_piped:?}"
+    );
+}
+
+#[test]
+fn a_source_stem_is_rechecked_against_its_file_and_quoted_again_from_lines() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.write("src/limits.py", "# limits\nMAX_BATCH = 50\n");
+    repo.record(
+        "batch-limit",
+        &source_stem("src/limits.py", "MAX_BATCH = 50"),
+    );
+    repo.commit_all("add the record");
+    let arguments = ["stem", "refresh", "batch-limit"];
+
+    assert_eq!(
+        repo.ok(&arguments).stdout,
+        "stem 1 (source): `src/limits.py` still matches\n"
+    );
+    // The same lines quoted again change nothing.
+    assert_eq!(
+        repo.ok(&[&arguments[..], &["lines=2"]].concat()).stdout,
+        "stem 1 (source): those lines of `src/limits.py` are the quote\n"
+    );
+
+    repo.write("src/limits.py", "# limits\n\nMAX_BATCH = 80\n");
+    let drift = repo.epistem(&arguments);
+    assert_eq!(drift.code, 1, "{drift:?}");
+    assert_eq!(
+        drift.stdout,
+        "stem 1 (source): the quote is not in `src/limits.py`\n\
+         Nothing was changed. Give `lines=<n>-<m>` to quote the lines as they are now.\n"
+    );
+
+    let requoted = repo.ok(&[&arguments[..], &["1", "lines=3"]].concat());
+    assert_eq!(
+        requoted.stdout,
+        format!(
+            "stem 1 (source): the quote is replaced\n- MAX_BATCH = 50\n+ MAX_BATCH = 80\n{}{}",
+            read_the_claim_again("batch-limit"),
+            judge_again("batch-limit")
+        )
+    );
+    assert!(
+        repo.read("epistem/batch-limit.md")
+            .contains("quote = \"MAX_BATCH = 80\"\n")
+    );
+    assert_eq!(repo.epistem(&["check"]).checks(), ["confidence-unchanged"]);
+    repo.ok(&["assess", "batch-limit"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn a_digest_is_recorded_again_only_when_accepted() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.write("data/table.bin", "first");
+    repo.ok(&["new", "table", "--topic", "the lookup table", "--draft"]);
+    repo.ok(&[
+        "stem",
+        "add",
+        "table",
+        "source",
+        "path=data/table.bin",
+        "sha256=auto",
+    ]);
+    let recorded = repo.read("epistem/table.md");
+
+    repo.write("data/table.bin", "second");
+    let drift = repo.epistem(&["stem", "refresh", "table"]);
+    assert_eq!(drift.code, 1, "{drift:?}");
+    assert!(
+        drift
+            .stdout
+            .contains("the SHA-256 of `data/table.bin` is now "),
+        "{drift:?}"
+    );
+    assert!(
+        drift
+            .stdout
+            .ends_with("Run it again with `--accept` to record the new digest.\n")
+    );
+    assert_eq!(repo.read("epistem/table.md"), recorded);
+
+    repo.ok(&["stem", "refresh", "table", "--accept"]);
+    assert_ne!(repo.read("epistem/table.md"), recorded);
+    assert_eq!(
+        repo.ok(&["stem", "refresh", "table"]).stdout,
+        "stem 1 (source): `data/table.bin` still matches\n"
+    );
+}
+
+#[test]
+fn the_stem_to_refresh_has_to_be_one_that_a_command_can_recheck() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.write("src/limits.py", "MAX_BATCH = 50\n");
+    let stems = format!(
+        "{}{}\n[[stem]]\nprovenance = \"record\"\nid = \"other\"\n",
+        source_stem("src/limits.py", "MAX_BATCH = 50"),
+        command_stem("batch: 100", "2026-12-01")
+    );
+    repo.record("batch-limit", &stems);
+    repo.record("other", "");
+
+    let cases: [(&[&str], &str); 9] = [
+        (&["batch-limit"], "give the number of one (1, 2)"),
+        (
+            &["batch-limit", "3"],
+            "stem 3 (record) cannot be refreshed by a command",
+        ),
+        (&["batch-limit", "4"], "the record has no stem 4"),
+        (&["batch-limit", "0"], "the record has no stem 0"),
+        (&["batch-limit", "2", "lines=1"], "is for a `source` stem"),
+        (&["batch-limit", "1", "lines=x"], "is not a line number"),
+        (
+            &["batch-limit", "one"],
+            "is not a stem number or `lines=<n>-<m>`",
+        ),
+        (&["batch-limit", "1", "2"], "repeats an argument"),
+        (&["other"], "no `command` or `source` stem to refresh"),
+    ];
+    for (arguments, expected) in cases {
+        let run = repo.epistem(&[&["stem", "refresh"], arguments].concat());
+        assert_eq!(run.code, 2, "{arguments:?}: {run:?}");
+        assert!(run.stderr.contains(expected), "{arguments:?}: {run:?}");
+    }
+    assert_eq!(
+        repo.ok(&["stem", "refresh", "batch-limit", "1"]).stdout,
+        "stem 1 (source): `src/limits.py` still matches\n"
+    );
+}
+
+#[test]
+fn assess_dates_the_judgment_and_can_change_the_confidence() {
+    let mut repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.record("batch-limit", "");
+    let before = repo.read("epistem/batch-limit.md");
+
+    assert_eq!(
+        repo.ok(&["assess", "batch-limit"]).stdout,
+        "epistem/batch-limit.md: `confidence` stays `medium`, `assessed` is 2026-11-14\n"
+    );
+    assert_eq!(
+        repo.read("epistem/batch-limit.md"),
+        before.replace(
+            "confidence = \"medium\"\n",
+            "confidence = \"medium\"\nassessed = \"2026-11-14\"\n"
+        ),
+        "only the new line differs"
+    );
+
+    // A later day replaces the date where it stands.
+    repo.today = "2026-11-20".to_owned();
+    assert_eq!(
+        repo.ok(&["assess", "batch-limit", "--confidence", "high"])
+            .stdout,
+        "epistem/batch-limit.md: `confidence` is `high` (was `medium`), `assessed` is 2026-11-20\n"
+    );
+    assert_eq!(
+        repo.read("epistem/batch-limit.md"),
+        before.replace(
+            "confidence = \"medium\"\n",
+            "confidence = \"high\"\nassessed = \"2026-11-20\"\n"
+        )
+    );
+    let absent = repo.epistem(&["assess", "absent"]);
+    assert_eq!(absent.code, 2, "{absent:?}");
+    assert!(absent.stderr.contains("no record `absent`"), "{absent:?}");
+}
+
+#[test]
+fn list_shows_the_records_that_cite_a_file() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.write("src/limits.py", "MAX_BATCH = 50\n");
+    repo.write("src/other.py", "x = 1\n");
+    repo.record(
+        "batch-limit",
+        &source_stem("src/limits.py", "MAX_BATCH = 50"),
+    );
+    repo.record("guess", "");
+    // A `path` on a stem of another provenance is not a citation of the file.
+    let stray =
+        command_stem("x = 1", "2026-12-01").replace("run = ", "path = \"src/other.py\"\nrun = ");
+    repo.record("stray", &stray);
+    let key = repo.add_artifact("sleep-current", b"capture bytes");
+    repo.record("sleep-current", &artifact_stem(ARTIFACT, &key));
+
+    let limit = "batch-limit  [supported]  medium  topic of batch-limit\n";
+    assert_eq!(repo.ok(&["list", "--cites", "src/limits.py"]).stdout, limit);
+    assert_eq!(
+        repo.ok(&["list", "--cites", "./src/limits.py"]).stdout,
+        limit
+    );
+    // From a subdirectory, a path is read as the shell would read it.
+    let from_src = repo.epistem_in(&repo.root.join("src"), &["list", "--cites", "limits.py"]);
+    assert_eq!(from_src.stdout, limit);
+    let absolute = repo.root.join("src/limits.py");
+    assert_eq!(
+        repo.ok(&["list", "--cites", absolute.to_str().unwrap()])
+            .stdout,
+        limit
+    );
+
+    // An artifact, by its path in the repository or as a stem cites it.
+    let capture = "sleep-current  [supported]  medium  topic of sleep-current\n";
+    assert_eq!(repo.ok(&["list", "--cites", ARTIFACT_PATH]).stdout, capture);
+    assert_eq!(repo.ok(&["list", "--cites", ARTIFACT]).stdout, capture);
+
+    assert_eq!(repo.ok(&["list", "--cites", "src/other.py"]).stdout, "");
+    assert_eq!(repo.ok(&["list", "--cites", "src"]).stdout, "");
+    assert_eq!(
+        repo.ok(&["list", "--cites", "src/limits.py", "--state", "hypothesis"])
+            .stdout,
+        ""
+    );
+}
+
+#[test]
+fn a_hypothesis_is_recorded_in_one_command() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    let created = repo.ok(&[
+        "new",
+        "retry-cause",
+        "--topic",
+        "why uploads are retried",
+        "--confidence",
+        "low",
+        "--recheck",
+        "Read the upload log of a failed job.",
+        "--claim",
+        "Uploads are retried because the token expires mid-transfer.",
+        "--reason",
+        "Low: inferred from one log line, not reproduced.",
+    ]);
+    assert!(
+        created
+            .stdout
+            .starts_with("created epistem/retry-cause.md\nlisted it in AGENTS.md\n"),
+        "{created:?}"
+    );
+    assert!(repo.read("epistem/retry-cause.md").ends_with(
+        "+++\n\nUploads are retried because the token expires mid-transfer.\n\nLow: inferred from one log line, not reproduced.\n"
+    ));
+    // Nothing is left to fill in, and the block already lists the record.
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    assert_eq!(
+        repo.ok(&["list"]).stdout,
+        "retry-cause  [hypothesis]  low  why uploads are retried\n"
+    );
+
+    let alone = repo.epistem(&["new", "other", "--topic", "t", "--reason", "r"]);
+    assert_eq!(alone.code, 2, "{alone:?}");
+}
+
+#[test]
+fn front_matter_that_does_not_parse_says_how_to_write_the_text() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    let stem = "\n[[stem]]\nprovenance = \"source\"\npath = \"src/a.py\"\nquote = \"re.compile(r\"^ord-(\\d{6})\")\"\n";
+    repo.write("epistem/order-id.md", &record_text("order-id", "low", stem));
+    let run = repo.epistem(&["check"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    let finding = run.stdout.lines().next().unwrap();
+    assert!(
+        finding.starts_with(
+            "epistem/order-id.md: error: the front matter is not valid TOML at line 10: "
+        ),
+        "{finding}"
+    );
+    assert!(
+        finding.ends_with(
+            ". Text with quotes or backslashes goes in a literal string, '...' on one line or '''...''' over several, and `epistem stem add` writes a stem for you [record-format]"
+        ),
+        "{finding}"
+    );
+}
+
+#[test]
+fn artifact_add_writes_the_path_and_key_into_a_stem() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    let measurement = artifact_stem("X", "Y").replace("artifact = \"X\"\nkey = \"Y\"\n", "");
+    repo.record("sleep-current", &measurement);
+    let source = repo.base().join("capture.bin");
+    fs::write(&source, b"capture bytes").unwrap();
+    let source = source.to_str().unwrap();
+    let add = ["artifact", "add", source, "--record", "sleep-current"];
+
+    let no_such_stem = repo.epistem(&[&add[..], &["--stem", "2"]].concat());
+    assert_eq!(no_such_stem.code, 2, "{no_such_stem:?}");
+    assert!(
+        no_such_stem.stderr.contains("has no stem 2"),
+        "{no_such_stem:?}"
+    );
+    assert!(
+        fs::symlink_metadata(repo.root.join(ARTIFACT_PATH)).is_err(),
+        "nothing is annexed for a stem that is not there"
+    );
+
+    let added = repo.ok(&[&add[..], &["--stem", "1"]].concat());
+    let key = key_in(&added.stdout);
+    assert_eq!(
+        added.stdout,
+        format!(
+            "artifact = \"{ARTIFACT}\"\nkey = \"{key}\"\nwrote them into stem 1 of epistem/sleep-current.md\n"
+        )
+    );
+    assert!(repo.read("epistem/sleep-current.md").contains(&format!(
+        "observed = \"2026-11-14\"\nartifact = \"{ARTIFACT}\"\nkey = \"{key}\"\n+++\n"
+    )));
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    // Again, with the content already there: the same lines, and the stem as it was.
+    let again = repo.ok(&[&add[..], &["--stem", "1"]].concat());
+    assert_eq!(again.stdout, added.stdout);
+}
+
+#[test]
+fn new_asks_for_what_a_record_needs_before_it_writes_anything() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    let complete = [
+        "new",
+        "retry-cause",
+        "--topic",
+        "why uploads are retried",
+        "--confidence",
+        "low",
+        "--recheck",
+        "Read the upload log of a failed job.",
+        "--claim",
+        "Uploads are retried because the token expires mid-transfer.",
+    ];
+    // Leaving out any one of the three is a usage error, and no file is left behind
+    // for the writer to open and repair.
+    for left_out in ["--confidence", "--recheck", "--claim"] {
+        let position = complete.iter().position(|part| *part == left_out).unwrap();
+        let mut arguments = complete.to_vec();
+        arguments.drain(position..position + 2);
+        let run = repo.epistem(&arguments);
+        assert_eq!(run.code, 2, "{left_out}: {run:?}");
+        assert!(run.stderr.contains(left_out), "{left_out}: {run:?}");
+        assert!(!repo.root.join("epistem/retry-cause.md").exists());
+    }
+    // A stem with empty fields is something to fill in by hand, which is a draft.
+    let stem = repo.epistem(&[&complete[..], &["--stem", "command"]].concat());
+    assert_eq!(stem.code, 2, "{stem:?}");
+    assert!(stem.stderr.contains("--draft"), "{stem:?}");
+    assert!(!repo.root.join("epistem/retry-cause.md").exists());
+
+    let created = repo.ok(&complete);
+    assert_eq!(
+        created.stdout,
+        "created epistem/retry-cause.md\n\
+         listed it in AGENTS.md\n\
+         Add evidence with `epistem stem add retry-cause <provenance> name=value...`.\n"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    // `--draft` writes the skeleton, with what was not given left empty.
+    let draft = repo.ok(&[
+        "new",
+        "half-done",
+        "--topic",
+        "a draft",
+        "--draft",
+        "--stem",
+        "command",
+    ]);
+    assert_eq!(
+        draft.stdout,
+        "created epistem/half-done.md\n\
+         listed it in AGENTS.md\n\
+         Fill in what `epistem check` reports as empty or missing. In the body, the claim\n\
+         comes first and the reason for the confidence after it.\n\
+         `epistem stem add half-done <provenance> name=value...` adds evidence.\n"
+    );
+    let skeleton = repo.read("epistem/half-done.md");
+    assert!(
+        skeleton.contains(
+            "confidence = \"\"\nrecheck = \"\"\n\n[[stem]]\nprovenance = \"command\"\nrun = \"\"\n"
+        ),
+        "{skeleton}"
+    );
+    assert_eq!(repo.epistem(&["check"]).code, 1);
+}
+
+#[test]
+fn only_the_listing_of_stale_records_ends_with_the_pointer() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.record("guess", "");
+    repo.record("measured", &command_stem("batch: 100", "2026-12-01"));
+    // No stale record: nothing at all, so a session-start hook adds nothing.
+    assert_eq!(repo.ok(&["list", "--state", "needs-recheck"]).stdout, "");
+    assert_eq!(
+        repo.ok(&["list"]).stdout.lines().count(),
+        2,
+        "the full listing has no pointer"
+    );
+
+    repo.write("src/limits.py", "MAX_BATCH = 80\n");
+    repo.record("drifted", &source_stem("src/limits.py", "MAX_BATCH = 50"));
+    assert_eq!(
+        repo.ok(&["list", "--state", "needs-recheck"]).stdout,
+        "drifted  [needs-recheck]  medium  topic of drifted\n\
+         `epistem show <id>` says how to recheck a record.\n"
+    );
+    assert_eq!(repo.ok(&["list"]).stdout.lines().count(), 3);
+    // And `show` gives the instruction that `check` gives.
+    let shown = repo.ok(&["show", "drifted"]);
+    assert!(
+        shown.stdout.starts_with(
+            "drifted [needs-recheck] confidence: medium\n\
+             - stem 1 (source): the quote is not in `src/limits.py`: quote the file again with `epistem stem refresh drifted 1 lines=<n>-<m>`\n"
+        ),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn a_recheck_that_confirms_the_evidence_does_not_send_the_writer_to_the_body() {
+    let repo = store_with_an_expired_stem(None);
+    let confirmed = repo.epistem_fed(
+        &repo.root,
+        &["stem", "refresh", "batch-limit"],
+        "batch: 100\n",
+    );
+    assert!(
+        !confirmed.stdout.contains("The claim in the body"),
+        "{confirmed:?}"
+    );
 }

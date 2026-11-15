@@ -23,6 +23,10 @@ pub(crate) struct Draft<'a> {
     pub(crate) confidence: Option<Confidence>,
     pub(crate) recheck: Option<&'a str>,
     pub(crate) stems: &'a [Provenance],
+    /// The first paragraph of the body.
+    pub(crate) claim: Option<&'a str>,
+    /// The paragraph after it: the reason for the confidence.
+    pub(crate) reason: Option<&'a str>,
 }
 
 /// A TOML string literal holding `text`.
@@ -61,6 +65,10 @@ fn template(draft: &Draft, today: Date) -> String {
         }
     }
     lines.push(FENCE.to_owned());
+    for paragraph in [draft.claim, draft.reason].into_iter().flatten() {
+        lines.push(String::new());
+        lines.push(paragraph.trim().to_owned());
+    }
     lines.join("\n") + "\n"
 }
 
@@ -125,6 +133,8 @@ mod tests {
             confidence: None,
             recheck: None,
             stems,
+            claim: None,
+            reason: None,
         }
     }
 
@@ -147,6 +157,27 @@ mod tests {
                 "stem 1 (command): `run` is empty",
             ]
         );
+    }
+
+    #[test]
+    fn a_claim_and_a_reason_make_a_record_that_needs_nothing_more() {
+        let draft = Draft {
+            id: "r",
+            topic: "a topic",
+            confidence: Some(Confidence::Low),
+            recheck: Some("Look again."),
+            stems: &[],
+            claim: Some("The limit is 50.\n"),
+            reason: Some("Low: a guess from the name of the constant."),
+        };
+        let text = template(&draft, TODAY);
+        assert!(
+            text.ends_with(
+                "+++\n\nThe limit is 50.\n\nLow: a guess from the name of the constant.\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(record::parse(&text, "r").unwrap().issues, []);
     }
 
     #[test]
@@ -193,6 +224,8 @@ mod tests {
             confidence: Some(Confidence::High),
             recheck: Some(recheck),
             stems: &[],
+            claim: None,
+            reason: None,
         };
         let record = record::parse(&template(&draft, TODAY), "r").unwrap().record;
         assert_eq!(record.topic, topic);

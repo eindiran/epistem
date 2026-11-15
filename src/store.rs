@@ -57,6 +57,24 @@ impl Store {
         self.dir().join(format!("{id}.{RECORD_EXTENSION}"))
     }
 
+    /// The text of the record `id`. Fails when there is no such record.
+    pub(crate) fn read(&self, id: &str) -> Result<String, Error> {
+        let path = self.record_path(id);
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(text),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Err(Error::Invalid(format!(
+                "no record `{id}`: `epistem list` shows the records"
+            ))),
+            Err(source) => Err(Error::Read { path, source }),
+        }
+    }
+
+    /// Replaces the text of the record `id`.
+    pub(crate) fn write(&self, id: &str, text: &str) -> Result<(), Error> {
+        let path = self.record_path(id);
+        fs::write(&path, text).map_err(|source| Error::Write { path, source })
+    }
+
     /// Every record file in the store, sorted by record id. A store directory that does
     /// not exist has no records. Only files directly in the store directory are records;
     /// [`Store::misplaced`] finds Markdown files further down.

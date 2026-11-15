@@ -166,14 +166,20 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Option<Vec<Finding>>
     Ok(Some(findings))
 }
 
-/// The stems of every readable record, with the record's file and each stem's label.
-fn stems(files: &[RecordFile]) -> impl Iterator<Item = (&RecordFile, String, &Stem)> {
+/// The stems of every readable record, with the record's file and each stem's number,
+/// counted from 1.
+fn numbered(files: &[RecordFile]) -> impl Iterator<Item = (&RecordFile, usize, &Stem)> {
     files.iter().flat_map(|file| {
         file.stems()
             .iter()
             .enumerate()
-            .map(move |(index, stem)| (file, stem.label(index), stem))
+            .map(move |(index, stem)| (file, index + 1, stem))
     })
+}
+
+/// The stems of every readable record, with the record's file and each stem's label.
+fn stems(files: &[RecordFile]) -> impl Iterator<Item = (&RecordFile, String, &Stem)> {
+    numbered(files).map(|(file, number, stem)| (file, stem.label(number - 1), stem))
 }
 
 /// Malformed records and stems with missing or invalid fields.
@@ -202,13 +208,19 @@ fn format(files: &[RecordFile]) -> Vec<Finding> {
 
 /// `source` stems whose quote is gone from the file or whose hash differs.
 fn sources(root: &Path, files: &[RecordFile]) -> Vec<Finding> {
-    stems(files)
+    numbered(files)
         .filter(|(_, _, stem)| stem.provenance == Some(Provenance::Source))
-        .flat_map(|(file, label, stem)| {
+        .flat_map(|(file, number, stem)| {
+            let label = stem.label(number - 1);
+            let hint = state::refresh_hint(&file.file_id, number, stem);
             state::source_drift(root, stem)
                 .into_iter()
                 .map(move |drift| {
-                    Finding::error(SOURCE_DRIFT, file.rel_path(), format!("{label}: {drift}"))
+                    Finding::error(
+                        SOURCE_DRIFT,
+                        file.rel_path(),
+                        format!("{label}: {drift}{hint}"),
+                    )
                 })
         })
         .collect()
@@ -233,13 +245,15 @@ fn premises(files: &[RecordFile]) -> Vec<Finding> {
 
 /// Stems past their `expires` date.
 fn expiry(files: &[RecordFile], today: Date) -> Vec<Finding> {
-    stems(files)
-        .filter_map(|(file, label, stem)| {
+    numbered(files)
+        .filter_map(|(file, number, stem)| {
             let expires = state::expired(stem, today)?;
+            let label = stem.label(number - 1);
+            let hint = state::refresh_hint(&file.file_id, number, stem);
             Some(Finding::warning(
                 STEM_EXPIRED,
                 file.rel_path(),
-                format!("{label}: expired on {expires}"),
+                format!("{label}: expired on {expires}{hint}"),
             ))
         })
         .collect()
@@ -300,7 +314,8 @@ fn assessments(files: &[RecordFile], today: Date) -> Vec<Finding> {
                 CONFIDENCE_OUTDATED,
                 file.rel_path(),
                 format!(
-                    "`assessed` is {assessed}, before {label} was observed on {observed}: judge `confidence` against the stems again and set `assessed` to that day"
+                    "`assessed` is {assessed}, before {label} was observed on {observed}: judge `confidence` against the stems again, then run `epistem assess {}`",
+                    file.file_id
                 ),
             ));
         }
@@ -516,14 +531,24 @@ fn artifacts(root: &Path, files: &[RecordFile]) -> Result<Vec<Finding>, Error> {
     Ok(findings)
 }
 
-/// Whether two lists of stems hold different evidence. Order is not evidence.
+/// Whether two lists of stems hold different evidence. The order of the stems is not
+/// evidence, and neither are the dates: a recheck that finds the same output or the same
+/// quote moves `observed` and `expires` and confirms what the stem already said.
 fn stems_differ(before: &[Stem], after: &[Stem]) -> bool {
-    fn sorted(stems: &[Stem]) -> Vec<&Stem> {
-        let mut stems: Vec<&Stem> = stems.iter().collect();
+    fn evidence(stems: &[Stem]) -> Vec<Stem> {
+        let mut stems: Vec<Stem> = stems
+            .iter()
+            .map(|stem| {
+                let mut stem = stem.clone();
+                stem.fields.remove("observed");
+                stem.fields.remove("expires");
+                stem
+            })
+            .collect();
         stems.sort();
         stems
     }
-    sorted(before) != sorted(after)
+    evidence(before) != evidence(after)
 }
 
 /// Records whose stems differ from `base` while `confidence` and `assessed` are the same,
@@ -568,7 +593,8 @@ fn confidence(
                 CONFIDENCE_UNCHANGED,
                 path,
                 format!(
-                    "its stems changed since {rev} while `confidence` (`{confidence}`) and `assessed` did not: judge the confidence against the stems again, then change it or set `assessed` to today, adding the field if the record has none"
+                    "its stems changed since {rev} while `confidence` (`{confidence}`) and `assessed` did not: judge the confidence against the stems again, then run `epistem assess {}`, with `--confidence <level>` when the value changes",
+                    file.file_id
                 ),
             ));
         }
@@ -643,7 +669,7 @@ mod tests {
         assert_eq!(
             summary(&sources(dir.path(), &files)),
             [
-                "epistem/stale.md: error: stem 1 (source): the quote is not in `limits.py` [source-drift]"
+                "epistem/stale.md: error: stem 1 (source): the quote is not in `limits.py`: quote the file again with `epistem stem refresh stale 1 lines=<n>-<m>` [source-drift]"
             ]
         );
     }
@@ -669,14 +695,25 @@ mod tests {
         let stem = |expires: &str| {
             format!("[[stem]]\nprovenance = \"record\"\nid = \"x\"\nexpires = \"{expires}\"\n")
         };
+        let command = "[[stem]]\nprovenance = \"command\"\nrun = \"r\"\noutput = \"o\"\nobserved = \"2026-10-01\"\nexpires = \"2026-11-13\"\n";
         let files = [
             record("past", "t", &stem("2026-11-13"), "A claim."),
             record("future", "t", &stem("2026-12-01"), "A claim."),
+            // A stem that a command can recheck says which one.
+            record(
+                "rerun",
+                "t",
+                &format!("{}{command}", stem("2026-12-01")),
+                "A claim.",
+            ),
         ];
         let findings = expiry(&files, TODAY);
         assert_eq!(
             summary(&findings),
-            ["epistem/past.md: warning: stem 1 (record): expired on 2026-11-13 [stem-expired]"]
+            [
+                "epistem/past.md: warning: stem 1 (record): expired on 2026-11-13 [stem-expired]",
+                "epistem/rerun.md: warning: stem 2 (command): expired on 2026-11-13: run the command again and pipe its output to `epistem stem refresh rerun 2` [stem-expired]"
+            ]
         );
     }
 
@@ -735,7 +772,7 @@ mod tests {
         assert_eq!(
             summary(&assessments(&files, TODAY)),
             [
-                "epistem/b-older.md: error: `assessed` is 2026-11-10, before stem 2 (record) was observed on 2026-11-12: judge `confidence` against the stems again and set `assessed` to that day [confidence-outdated]"
+                "epistem/b-older.md: error: `assessed` is 2026-11-10, before stem 2 (record) was observed on 2026-11-12: judge `confidence` against the stems again, then run `epistem assess b-older` [confidence-outdated]"
             ]
         );
     }
@@ -878,5 +915,26 @@ mod tests {
         assert!(stems_differ(&stems(a), &stems(b)));
         assert!(stems_differ(&stems(a), &stems(&format!("{a}{b}"))));
         assert!(stems_differ(&stems(a), &stems("")));
+    }
+
+    #[test]
+    fn a_stem_that_only_moved_its_dates_holds_the_same_evidence() {
+        let stems = |text: &str| {
+            record("r", "t", text, "A claim.")
+                .record()
+                .unwrap()
+                .stems
+                .clone()
+        };
+        let command = |output: &str, observed: &str, expires: &str| {
+            format!(
+                "[[stem]]\nprovenance = \"command\"\nrun = \"r\"\noutput = \"{output}\"\nobserved = \"{observed}\"\nexpires = \"{expires}\"\n"
+            )
+        };
+        let recorded = stems(&command("50", "2026-10-01", "2026-10-31"));
+        let rechecked = stems(&command("50", "2026-11-14", "2026-12-14"));
+        let changed = stems(&command("80", "2026-11-14", "2026-12-14"));
+        assert!(!stems_differ(&recorded, &rechecked));
+        assert!(stems_differ(&recorded, &changed));
     }
 }

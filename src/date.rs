@@ -48,6 +48,11 @@ pub(crate) fn days_after(start: Date, days: i32) -> Option<Date> {
     start.checked_add(days.days()).ok()
 }
 
+/// The number of days from `start` to `end`, negative when `end` is earlier.
+pub(crate) fn days_between(start: Date, end: Date) -> Option<i32> {
+    start.until(end).ok().map(|span| span.get_days())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

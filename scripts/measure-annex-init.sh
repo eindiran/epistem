@@ -121,7 +121,7 @@ triggers() {
 
     enter_clone with clone
     printf 'fresh clone: annex.uuid %s\n' "$(annex_uuid)"
-    for command in "list" "show demo" "index" "new other --topic t"; do
+    for command in "list" "show demo" "index" "new other --topic t --draft"; do
         # Each entry is a command line, split into words here.
         # shellcheck disable=SC2086
         quiet "$epistem" $command
@@ -215,6 +215,11 @@ fi
 command -v git-annex > /dev/null || die "git-annex is not on PATH"
 
 export LC_ALL=C
+# git sets some of these for the hooks of a commit, and a test run from such a hook
+# passes them on. The repositories made here must not use that commit's index.
+while IFS= read -r name; do
+    unset "$name"
+done < <(git rev-parse --local-env-vars)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=Measure GIT_AUTHOR_EMAIL=measure@example.invalid
 export GIT_COMMITTER_NAME=Measure GIT_COMMITTER_EMAIL=measure@example.invalid

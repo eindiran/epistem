@@ -1,0 +1,685 @@
+//! `epistem stem add` and `epistem stem refresh`: evidence without hand-written TOML.
+//!
+//! epistem never runs a command that a record names. The output of a `command` stem is
+//! read from standard input, so the writer runs the command, where an agent's harness
+//! shows it and can refuse it. A tool that ran the `run` field of a record would run
+//! whatever a record holds, under its own name.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+
+use jiff::civil::Date;
+
+use crate::date;
+use crate::edit::{self, Change};
+use crate::error::Error;
+use crate::provenance::{DEFAULT_EXPIRY_DAYS, FieldKind, Provenance, field_kind};
+use crate::record::{self, Parsed, Record, Stem, Value};
+use crate::state;
+use crate::store::{Store, record_rel_path};
+
+/// Reads everything on standard input once, when a command needs it. `None` when
+/// nothing was piped in.
+pub(crate) type Input<'a> = &'a mut dyn FnMut() -> Option<String>;
+
+fn invalid(message: String) -> Error {
+    Error::Invalid(message)
+}
+
+/// The record `id` as it is on disk.
+pub(crate) fn load(store: &Store, id: &str) -> Result<(String, Parsed), Error> {
+    let text = store.read(id)?;
+    let parsed = record::parse(&text, id).map_err(|message| Error::Record {
+        path: record_rel_path(id),
+        message,
+    })?;
+    Ok((text, parsed))
+}
+
+/// Applies `changes` to the record `id` and saves it when the result passes `holds`.
+pub(crate) fn save(
+    store: &Store,
+    id: &str,
+    text: &str,
+    changes: &[Change],
+    holds: impl FnOnce(&Record) -> bool,
+) -> Result<Parsed, Error> {
+    let (edited, parsed) =
+        edit::apply(text, id, changes, holds).map_err(|message| Error::Record {
+            path: record_rel_path(id),
+            message,
+        })?;
+    store.write(id, &edited)?;
+    Ok(parsed)
+}
+
+/// A range of lines in a file, counted from 1, both ends included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Lines {
+    first: usize,
+    last: usize,
+}
+
+impl Lines {
+    /// Parses `<n>` or `<n>-<m>`.
+    fn parse(text: &str) -> Option<Self> {
+        let (first, last) = text.split_once('-').unwrap_or((text, text));
+        let (first, last) = (first.parse().ok()?, last.parse().ok()?);
+        (first >= 1 && first <= last).then_some(Self { first, last })
+    }
+}
+
+fn bad_lines(text: &str) -> Error {
+    invalid(format!(
+        "`lines={text}` is not a line number or a range such as 12 or 12-18"
+    ))
+}
+
+/// The bytes of the file at `path`, which is relative to the repository root.
+fn read_cited(store: &Store, path: &str) -> Result<Vec<u8>, Error> {
+    if !record::stays_inside(path) {
+        return Err(invalid(format!(
+            "`path` is `{path}`, which is not a path relative to the repository root"
+        )));
+    }
+    let full = store.root().join(path);
+    fs::read(&full).map_err(|source| Error::Read { path: full, source })
+}
+
+/// The text of `lines` in the file at `path`. One line is given without its indentation.
+/// Several lines are kept as they are, so the quote reads like the file.
+fn quote_lines(store: &Store, path: &str, lines: Lines) -> Result<String, Error> {
+    let bytes = read_cited(store, path)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let all: Vec<&str> = text.lines().collect();
+    if lines.last > all.len() {
+        return Err(invalid(format!(
+            "`{path}` has {} lines, fewer than {}",
+            all.len(),
+            lines.last
+        )));
+    }
+    let chosen = &all[lines.first - 1..lines.last];
+    Ok(match chosen {
+        [one] => one.trim().to_owned(),
+        several => several.join("\n") + "\n",
+    })
+}
+
+/// Splits `name=value` arguments. `lines=` is not a field and is returned apart.
+fn parse_pairs(pairs: &[String]) -> Result<(BTreeMap<String, String>, Option<String>), Error> {
+    let mut fields = BTreeMap::new();
+    let mut lines = None;
+    for pair in pairs {
+        let Some((name, value)) = pair.split_once('=') else {
+            return Err(invalid(format!(
+                "`{pair}` is not a field: write it as name=value"
+            )));
+        };
+        let repeated = if name == "lines" {
+            lines.replace(value.to_owned()).is_some()
+        } else {
+            fields.insert(name.to_owned(), value.to_owned()).is_some()
+        };
+        if repeated {
+            return Err(invalid(format!("`{name}` is given twice")));
+        }
+    }
+    Ok((fields, lines))
+}
+
+/// The TOML source text for the value of the stem field `name`.
+fn source_text(name: &str, value: &str) -> String {
+    match field_kind(name) {
+        // A count is written bare. Anything else is left for the parser to reject.
+        Some(FieldKind::Count) if value.parse::<i64>().is_ok() => value.to_owned(),
+        _ => edit::string(value),
+    }
+}
+
+/// Whether the stem field `name` holds `value` as it was given on the command line.
+fn holds(stem: &Stem, name: &str, value: &str) -> bool {
+    match stem.fields.get(name) {
+        Some(Value::Text(text)) => text == value,
+        Some(Value::Count(count)) => value.parse() == Ok(*count),
+        None => false,
+    }
+}
+
+/// What to tell the writer after the evidence of a record with a confidence changed.
+fn judge_again(id: &str) -> String {
+    format!(
+        "Judge the confidence against the stems, then run `epistem assess {id}`, with `--confidence <level>` when the value changes."
+    )
+}
+
+/// Adds a stem of `provenance` to the record `id` from `name=value` arguments.
+///
+/// `observed` defaults to `today` and `expires` to 30 days later, where the provenance
+/// requires them. For a `source` stem, `lines=` quotes lines of the file at `path` and
+/// `sha256=auto` computes its digest. For a `command` stem without `output=`, the output
+/// is read from `input`.
+///
+/// Nothing is written when the stem would be invalid. The error lists every problem with
+/// it, in the words `epistem check` uses.
+pub(crate) fn add(
+    store: &Store,
+    id: &str,
+    provenance: Provenance,
+    pairs: &[String],
+    today: Date,
+    input: Input,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let (text, before) = load(store, id)?;
+    let (mut fields, lines) = parse_pairs(pairs)?;
+
+    if let Some(lines) = &lines {
+        if provenance != Provenance::Source {
+            return Err(invalid(
+                "`lines=` quotes a file and is for a `source` stem".to_owned(),
+            ));
+        }
+        if fields.contains_key("quote") {
+            return Err(invalid(
+                "`lines=` and `quote=` both give the quote: use one".to_owned(),
+            ));
+        }
+        let path = fields
+            .get("path")
+            .ok_or_else(|| invalid("`lines=` needs `path=<file>`".to_owned()))?;
+        let range = Lines::parse(lines).ok_or_else(|| bad_lines(lines))?;
+        let quote = quote_lines(store, path, range)?;
+        fields.insert("quote".to_owned(), quote);
+    }
+    if fields.get("sha256").is_some_and(|value| value == "auto") {
+        let path = fields
+            .get("path")
+            .ok_or_else(|| invalid("`sha256=auto` needs `path=<file>`".to_owned()))?;
+        let digest = state::sha256_hex(&read_cited(store, path)?);
+        fields.insert("sha256".to_owned(), digest);
+    }
+    if provenance == Provenance::Command && !fields.contains_key("output") {
+        let output = input().ok_or_else(|| {
+            invalid(
+                "a `command` stem needs the command's output: pipe it in, as in `<command> | epistem stem add ...`, or give `output=<text>`. epistem does not run the command"
+                    .to_owned(),
+            )
+        })?;
+        fields.insert("output".to_owned(), output);
+    }
+    let required = provenance.required();
+    if required.contains(&"observed") && !fields.contains_key("observed") {
+        fields.insert("observed".to_owned(), today.to_string());
+    }
+    if required.contains(&"expires") && !fields.contains_key("expires") {
+        let from = fields
+            .get("observed")
+            .and_then(|observed| date::parse(observed))
+            .unwrap_or(today);
+        let expires = date::days_after(from, DEFAULT_EXPIRY_DAYS).unwrap_or(from);
+        fields.insert("expires".to_owned(), expires.to_string());
+    }
+
+    // The provenance first, then its required fields in the order of the spec's table.
+    let mut ordered: Vec<(String, String)> =
+        vec![("provenance".to_owned(), edit::string(provenance.name()))];
+    let in_order = required
+        .iter()
+        .copied()
+        .chain(fields.keys().map(String::as_str))
+        .filter(|name| fields.contains_key(*name));
+    for name in in_order {
+        if !ordered.iter().any(|(written, _)| written == name) {
+            ordered.push((name.to_owned(), source_text(name, &fields[name])));
+        }
+    }
+
+    let number = before.record.stems.len() + 1;
+    let path = record_rel_path(id);
+    let appended = |record: &Record| {
+        record.stems.len() == number
+            && record.stems.last().and_then(|stem| stem.provenance) == Some(provenance)
+    };
+    let (edited, parsed) = edit::apply(&text, id, &[Change::AppendStem(ordered)], appended)
+        .map_err(|message| Error::Record {
+            path: path.clone(),
+            message,
+        })?;
+    let label = record::stem_label(number, Some(provenance));
+    let problems: Vec<&str> = parsed
+        .issues
+        .iter()
+        .map(|issue| issue.message.as_str())
+        .filter(|message| message.starts_with(&format!("{label}:")))
+        .collect();
+    if !problems.is_empty() {
+        return Err(invalid(format!(
+            "the stem was not added to {path}:\n{}",
+            problems.join("\n")
+        )));
+    }
+    let written = &parsed.record.stems[number - 1];
+    if !fields
+        .iter()
+        .all(|(name, value)| holds(written, name, value))
+    {
+        return Err(Error::Record {
+            path,
+            message: "the stem did not read back as it was given: add it by hand".to_owned(),
+        });
+    }
+    store.write(id, &edited)?;
+
+    writeln!(out, "added {label} to {path}").map_err(Error::Output)?;
+    if before.record.confidence.is_some() && number > 1 {
+        writeln!(out, "{}", judge_again(id)).map_err(Error::Output)?;
+    }
+    Ok(())
+}
+
+/// The table of a longest common subsequence has one cell per pair of lines. Past this
+/// size the two texts are printed whole, one after the other.
+const MAX_DIFF_CELLS: usize = 4_000_000;
+
+/// The lines of `old` and `new`, each marked as removed (`-`), added (`+`), or kept.
+fn diff(old: &str, new: &str) -> Vec<String> {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    if old.len().saturating_mul(new.len()) > MAX_DIFF_CELLS {
+        return old
+            .iter()
+            .map(|line| format!("- {line}"))
+            .chain(new.iter().map(|line| format!("+ {line}")))
+            .collect();
+    }
+    // common[i][j] is the length of the longest common subsequence of old[i..] and
+    // new[j..].
+    let mut common = vec![vec![0_usize; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            common[i][j] = if old[i] == new[j] {
+                common[i + 1][j + 1] + 1
+            } else {
+                common[i + 1][j].max(common[i][j + 1])
+            };
+        }
+    }
+    let mut lines = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            lines.push(format!("  {}", old[i]));
+            i += 1;
+            j += 1;
+        } else if j == new.len() || (i < old.len() && common[i + 1][j] >= common[i][j + 1]) {
+            lines.push(format!("- {}", old[i]));
+            i += 1;
+        } else {
+            lines.push(format!("+ {}", new[j]));
+            j += 1;
+        }
+    }
+    lines
+}
+
+/// What `epistem stem refresh` was asked to do.
+#[derive(Debug)]
+pub(crate) struct Refresh<'a> {
+    pub(crate) id: &'a str,
+    /// The stem, counted from 1. `None` picks the record's only stem that can be
+    /// refreshed.
+    pub(crate) number: Option<usize>,
+    /// Lines to quote again for a `source` stem, as `<n>` or `<n>-<m>`.
+    pub(crate) lines: Option<&'a str>,
+    /// Record evidence that differs from what the stem holds.
+    pub(crate) accept: bool,
+}
+
+fn can_refresh(stem: &Stem) -> bool {
+    matches!(
+        stem.provenance,
+        Some(Provenance::Command | Provenance::Source)
+    )
+}
+
+/// The number of the stem to refresh, counted from 1.
+fn pick(record: &Record, number: Option<usize>) -> Result<usize, Error> {
+    if let Some(number) = number {
+        let stem = number
+            .checked_sub(1)
+            .and_then(|index| record.stems.get(index))
+            .ok_or_else(|| invalid(format!("the record has no stem {number}")))?;
+        if !can_refresh(stem) {
+            return Err(invalid(format!(
+                "{} cannot be refreshed by a command: only `command` and `source` stems can",
+                stem.label(number - 1)
+            )));
+        }
+        return Ok(number);
+    }
+    let candidates: Vec<usize> = record
+        .stems
+        .iter()
+        .enumerate()
+        .filter(|(_, stem)| can_refresh(stem))
+        .map(|(index, _)| index + 1)
+        .collect();
+    match candidates[..] {
+        [one] => Ok(one),
+        [] => Err(invalid(
+            "the record has no `command` or `source` stem to refresh".to_owned(),
+        )),
+        _ => Err(invalid(format!(
+            "the record has several stems that can be refreshed: give the number of one ({})",
+            candidates
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+/// The dates of a stem observed again on `today`: `observed`, and `expires` moved to keep
+/// the period the stem had. A stem without `observed` gets neither.
+fn redate(stem: &Stem, today: Date) -> Vec<(&'static str, String)> {
+    let Some(observed) = stem.text("observed").and_then(date::parse) else {
+        return Vec::new();
+    };
+    let mut dates = vec![("observed", today.to_string())];
+    if let Some(expires) = stem.text("expires").and_then(date::parse) {
+        let period = date::days_between(observed, expires)
+            .filter(|days| *days >= 0)
+            .unwrap_or(DEFAULT_EXPIRY_DAYS);
+        let moved = date::days_after(today, period).unwrap_or(today);
+        dates.push(("expires", moved.to_string()));
+    }
+    dates
+}
+
+fn say(out: &mut dyn Write, line: &str) -> Result<(), Error> {
+    writeln!(out, "{line}").map_err(Error::Output)
+}
+
+/// What rechecking a stem found: the fields to write into it, and whether its evidence
+/// is the same as before.
+struct Found {
+    fields: Vec<(&'static str, String)>,
+    confirmed: bool,
+}
+
+/// Compares a `command` stem with the output on `input`. `None` when the output differs
+/// and was not accepted, which is said on `out`.
+fn recheck_command(
+    stem: &Stem,
+    label: &str,
+    how: &str,
+    accept: bool,
+    input: Input,
+    out: &mut dyn Write,
+) -> Result<Option<Found>, Error> {
+    let new = input().ok_or_else(|| {
+        invalid(format!(
+            "run the stem's command and pipe its output in, as in `<command> | {how}`. epistem does not run the command"
+        ))
+    })?;
+    let old = stem.text("output").unwrap_or_default();
+    if old.trim_end() == new.trim_end() {
+        say(out, &format!("{label}: the output is the same as recorded"))?;
+        return Ok(Some(Found {
+            fields: Vec::new(),
+            confirmed: true,
+        }));
+    }
+    say(out, &format!("{label}: the output differs from the record"))?;
+    for line in diff(old, &new) {
+        say(out, &line)?;
+    }
+    if !accept {
+        say(
+            out,
+            "Nothing was changed. Run it again with `--accept` to record this output.",
+        )?;
+        return Ok(None);
+    }
+    Ok(Some(Found {
+        fields: vec![("output", new)],
+        confirmed: false,
+    }))
+}
+
+/// Compares a `source` stem with its file, or quotes `lines` of the file again. `None`
+/// when the file no longer matches and nothing can be recorded, which is said on `out`.
+fn recheck_source(
+    store: &Store,
+    stem: &Stem,
+    label: &str,
+    lines: Option<&str>,
+    accept: bool,
+    out: &mut dyn Write,
+) -> Result<Option<Found>, Error> {
+    let path = stem
+        .text("path")
+        .ok_or_else(|| invalid(format!("{label} has no valid `path`")))?;
+    let digest = || Ok::<_, Error>(state::sha256_hex(&read_cited(store, path)?));
+    let mut fields = Vec::new();
+
+    if let Some(lines) = lines {
+        let range = Lines::parse(lines).ok_or_else(|| bad_lines(lines))?;
+        let new = quote_lines(store, path, range)?;
+        let old = stem.text("quote").unwrap_or_default();
+        let confirmed = state::normalize(old) == state::normalize(&new);
+        if confirmed {
+            say(
+                out,
+                &format!("{label}: those lines of `{path}` are the quote"),
+            )?;
+        } else {
+            say(out, &format!("{label}: the quote is replaced"))?;
+            for line in diff(old, &new) {
+                say(out, &line)?;
+            }
+            fields.push(("quote", new));
+        }
+        if stem.text("sha256").is_some() {
+            fields.push(("sha256", digest()?));
+        }
+        return Ok(Some(Found { fields, confirmed }));
+    }
+
+    let drift = state::source_drift(store.root(), stem);
+    if drift.is_empty() {
+        say(out, &format!("{label}: `{path}` still matches"))?;
+        return Ok(Some(Found {
+            fields,
+            confirmed: true,
+        }));
+    }
+    for line in &drift {
+        say(out, &format!("{label}: {line}"))?;
+    }
+    // A digest can be taken again from the file. A quote that left the file has to be
+    // pointed at.
+    let only_digest = stem.text("quote").is_none() && stem.text("sha256").is_some();
+    if !only_digest {
+        say(
+            out,
+            "Nothing was changed. Give `lines=<n>-<m>` to quote the lines as they are now.",
+        )?;
+        return Ok(None);
+    }
+    if !accept {
+        say(
+            out,
+            "Nothing was changed. Run it again with `--accept` to record the new digest.",
+        )?;
+        return Ok(None);
+    }
+    fields.push(("sha256", digest()?));
+    Ok(Some(Found {
+        fields,
+        confirmed: false,
+    }))
+}
+
+/// Rechecks one stem of a record against what is true now.
+///
+/// A `command` stem is compared with the output on `input`. A `source` stem is compared
+/// with its file, or quoted again from `lines`. Evidence that still holds gets today's
+/// date, and so does `assessed` when the record has it, since the same evidence supports
+/// the same judgment. Evidence that differs is shown and is recorded only with `accept`,
+/// or when `lines` asked for a new quote.
+///
+/// Returns whether the record now matches what was found.
+pub(crate) fn refresh(
+    store: &Store,
+    request: &Refresh,
+    today: Date,
+    input: Input,
+    out: &mut dyn Write,
+) -> Result<bool, Error> {
+    let Refresh {
+        id,
+        number,
+        lines,
+        accept,
+    } = *request;
+    let (text, before) = load(store, id)?;
+    let record = &before.record;
+    let number = pick(record, number)?;
+    let stem = &record.stems[number - 1];
+    let label = stem.label(number - 1);
+
+    let found = if stem.provenance == Some(Provenance::Command) {
+        if lines.is_some() {
+            return Err(invalid(
+                "`lines=` quotes a file and is for a `source` stem".to_owned(),
+            ));
+        }
+        let how = format!("epistem stem refresh {id} {number}");
+        recheck_command(stem, &label, &how, accept, input, out)?
+    } else {
+        recheck_source(store, stem, &label, lines, accept, out)?
+    };
+    let Some(Found {
+        mut fields,
+        confirmed,
+    }) = found
+    else {
+        return Ok(false);
+    };
+
+    fields.extend(redate(stem, today));
+    let reassessed = confirmed && record.assessed.is_some();
+    let mut changes: Vec<Change> = fields
+        .iter()
+        .map(|(name, text)| Change::stem_text(number, name, text))
+        .collect();
+    if reassessed {
+        changes.push(Change::record_text(
+            "assessed",
+            &today.to_string(),
+            "confidence",
+        ));
+    }
+    if changes.is_empty() {
+        return Ok(true);
+    }
+    let parsed = save(store, id, &text, &changes, |edited| {
+        edited.stems.len() == record.stems.len()
+            && (!reassessed || edited.assessed == Some(today))
+            && edited.stems.get(number - 1).is_some_and(|stem| {
+                fields
+                    .iter()
+                    .all(|(name, text)| stem.text(name) == Some(text.as_str()))
+            })
+    })?;
+    let stem = &parsed.record.stems[number - 1];
+    if let Some(observed) = stem.text("observed") {
+        let expires = stem
+            .text("expires")
+            .map_or_else(String::new, |expires| format!(" and `expires` {expires}"));
+        say(out, &format!("`observed` is now {observed}{expires}"))?;
+    }
+    if reassessed {
+        say(
+            out,
+            &format!("`assessed` is now {today}: the same evidence supports the same confidence"),
+        )?;
+    }
+    if !confirmed {
+        // The check passes once the confidence is judged, whatever the body says.
+        say(
+            out,
+            &format!(
+                "The claim in the body of {} was written for the old evidence: read it again and correct it if it no longer holds.",
+                record_rel_path(id)
+            ),
+        )?;
+        if record.confidence.is_some() {
+            say(out, &judge_again(id))?;
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_ranges_are_one_number_or_two() {
+        assert_eq!(
+            Lines::parse("12"),
+            Some(Lines {
+                first: 12,
+                last: 12
+            })
+        );
+        assert_eq!(
+            Lines::parse("12-18"),
+            Some(Lines {
+                first: 12,
+                last: 18
+            })
+        );
+        for invalid in ["", "0", "0-3", "18-12", "a", "3-", "-3", "1-2-3", "1,2"] {
+            assert_eq!(Lines::parse(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn pairs_split_at_the_first_equals_sign() {
+        let pairs = ["run=make A=1".to_owned(), "lines=3-4".to_owned()];
+        let (fields, lines) = parse_pairs(&pairs).unwrap();
+        assert_eq!(fields.get("run").map(String::as_str), Some("make A=1"));
+        assert_eq!(lines.as_deref(), Some("3-4"));
+        assert_eq!(fields.len(), 1);
+
+        let no_value = parse_pairs(&["run".to_owned()]).unwrap_err();
+        assert!(no_value.to_string().contains("name=value"), "{no_value}");
+        let twice = parse_pairs(&["run=a".to_owned(), "run=b".to_owned()]).unwrap_err();
+        assert_eq!(twice.to_string(), "`run` is given twice");
+    }
+
+    #[test]
+    fn a_diff_marks_what_was_removed_and_added() {
+        assert_eq!(
+            diff("a\nb\nc\n", "a\nx\nc\nd\n"),
+            ["  a", "- b", "+ x", "  c", "+ d"]
+        );
+        assert_eq!(diff("a\n", "a\n"), ["  a"]);
+        assert_eq!(diff("", "a\n"), ["+ a"]);
+        assert_eq!(diff("a\n", ""), ["- a"]);
+    }
+
+    #[test]
+    fn a_count_is_written_bare_and_text_is_quoted() {
+        assert_eq!(source_text("samples", "3"), "3");
+        assert_eq!(source_text("samples", "three"), "\"three\"");
+        assert_eq!(source_text("run", "3"), "\"3\"");
+        assert_eq!(source_text("unknown", "x"), "\"x\"");
+    }
+}

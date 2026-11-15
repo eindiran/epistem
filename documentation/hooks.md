@@ -115,7 +115,8 @@ Two commands are made for agent hooks.
 
 `epistem list --state needs-recheck` is for a hook whose output is added to the model's
 context at the start of a session. It prints one line per record that needs a recheck,
-and nothing when there is none.
+then a line saying that `epistem show <id>` tells how to recheck one. It prints nothing
+when no record needs a recheck.
 
 The check takes between 0.1 and 0.2 s on a store of four records, so running it at the
 end of every turn is cheap.

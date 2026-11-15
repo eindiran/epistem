@@ -238,8 +238,8 @@ pub(crate) fn add(root: &Path, path: &str) -> Result<String, Error> {
     }
 }
 
-/// The key of the annexed file at `path`.
-fn lookup_key(root: &Path, path: &str) -> Result<String, Error> {
+/// The key of the annexed file at `path`. Fails when the file is not annexed.
+pub(crate) fn lookup_key(root: &Path, path: &str) -> Result<String, Error> {
     let args = ["annex", "lookupkey", "--", path];
     let output = git::run(root, &args)?;
     let key = output.stdout.trim();

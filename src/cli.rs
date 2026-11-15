@@ -10,6 +10,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 
 use crate::artifact;
+use crate::assess;
 use crate::check;
 use crate::date;
 use crate::error::Error;
@@ -20,8 +21,9 @@ use crate::new::{self, Draft};
 use crate::provenance::Provenance;
 use crate::record::Confidence;
 use crate::report::{self, Format, Report};
-use crate::show;
+use crate::show::{self, Filter};
 use crate::state::State;
+use crate::stem::{self, Refresh};
 use crate::store::{AGENTS_FILE, STORE_DIR, Store};
 
 /// A store of project knowledge written by and for coding agents.
@@ -43,9 +45,14 @@ pub struct Cli {
 enum Command {
     /// Create the store: the directory, git-annex setup, and the AGENTS.md block
     Init,
-    /// Create a record with the required fields for its stems
+    /// Create a record and list it in AGENTS.md
     ///
-    /// Fields left empty have to be filled in before `epistem check` passes.
+    /// A record states one claim. A second finding gets a second record, with its own
+    /// evidence, confidence, and recheck.
+    ///
+    /// `--confidence`, `--recheck`, and `--claim` are required, so that the record is
+    /// complete and the file does not have to be opened. `epistem stem add` then adds
+    /// evidence to it. `--draft` writes a skeleton to fill in by hand.
     New {
         /// The record id: lowercase letters and digits joined by hyphens
         id: String,
@@ -53,14 +60,47 @@ enum Command {
         #[arg(long)]
         topic: String,
         /// How sure you are that the claim is true today
-        #[arg(long, value_enum)]
+        #[arg(long, value_enum, required_unless_present = "draft")]
         confidence: Option<Confidence>,
         /// A command or procedure that would confirm or refute the claim
-        #[arg(long)]
+        #[arg(long, required_unless_present = "draft")]
         recheck: Option<String>,
-        /// Add a stem of this provenance. Repeat for several stems; none makes a hypothesis
-        #[arg(long = "stem", value_enum, value_name = "PROVENANCE")]
+        /// With `--draft`, add a stem of this provenance with empty fields. Repeat for
+        /// several stems. `epistem stem add` writes a filled-in stem
+        #[arg(
+            long = "stem",
+            value_enum,
+            value_name = "PROVENANCE",
+            requires = "draft"
+        )]
         stems: Vec<Provenance>,
+        /// The one claim the record states, written as the first paragraph of the body.
+        /// A second finding gets a second record
+        #[arg(long, required_unless_present = "draft")]
+        claim: Option<String>,
+        /// The reason for the confidence: the paragraph after the claim
+        #[arg(long, requires = "claim")]
+        reason: Option<String>,
+        /// Write a skeleton to fill in by hand: fields that are not given are left
+        /// empty, and `epistem check` reports each one until it is filled in
+        #[arg(long)]
+        draft: bool,
+    },
+    /// Add evidence to a record, or recheck it, without writing TOML
+    Stem {
+        #[command(subcommand)]
+        command: StemCommand,
+    },
+    /// Record that the confidence was judged against the stems today
+    ///
+    /// Sets `assessed` to today. This is what `epistem check` asks for after a record's
+    /// stems changed.
+    Assess {
+        /// The record id
+        id: String,
+        /// The confidence, when the judgment changes it
+        #[arg(long, value_enum)]
+        confidence: Option<Confidence>,
     },
     /// Lint the store. Exits with 1 when there are errors
     ///
@@ -78,6 +118,10 @@ enum Command {
         /// Only the records in this state. Prints nothing when there are none
         #[arg(long, value_enum)]
         state: Option<State>,
+        /// Only the records that cite this file in a source stem or hold it as an
+        /// artifact. Prints nothing when there are none
+        #[arg(long, value_name = "PATH")]
+        cites: Option<PathBuf>,
     },
     /// Add or remove the git pre-commit hook that checks each commit
     Hook {
@@ -116,6 +160,58 @@ struct CheckArgs {
 }
 
 #[derive(Debug, Subcommand)]
+enum StemCommand {
+    /// Add a stem to a record from name=value fields
+    ///
+    /// `observed` is today and `expires` is 30 days later unless given, where the
+    /// provenance needs them. Nothing is written when a required field is missing.
+    ///
+    /// A source stem takes `lines=<n>` or `lines=<n>-<m>`, which quotes those lines of
+    /// the file at `path`, and `sha256=auto`, which computes the file's digest.
+    ///
+    /// A command stem reads the command's output from standard input unless `output=`
+    /// is given, as in `git --version | epistem stem add <id> command run="git
+    /// --version"`. epistem does not run the command.
+    ///
+    /// `run` is the exact command line that printed the output, written so that it can
+    /// be run again: nothing shortened, and no description in its place. A command too
+    /// long for one line goes in a committed script, and `run` is the command that runs
+    /// the script.
+    Add {
+        /// The record id
+        id: String,
+        /// Where the evidence came from
+        #[arg(value_enum)]
+        provenance: Provenance,
+        /// The stem's fields
+        #[arg(value_name = "NAME=VALUE")]
+        fields: Vec<String>,
+    },
+    /// Recheck a command or source stem against what is true now
+    ///
+    /// For a command stem, run the command in the stem's `run` field again, as it is
+    /// written there, and pipe its output in. Output that is the same moves `observed`
+    /// and `expires` forward, and `assessed` when the record has it. Output that differs
+    /// is shown and is recorded only with `--accept`.
+    ///
+    /// For a source stem, `lines=<n>-<m>` quotes those lines of the file again. Without
+    /// it, the command says whether the quote or digest still matches.
+    ///
+    /// Exits with 1 when the evidence differs and nothing was recorded.
+    Refresh {
+        /// The record id
+        id: String,
+        /// The stem's number, from 1, when the record has several that can be
+        /// refreshed, and `lines=<n>-<m>` for a source stem
+        #[arg(value_name = "N|lines=RANGE")]
+        selectors: Vec<String>,
+        /// Record evidence that differs from what the stem holds
+        #[arg(long)]
+        accept: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum HookCommand {
     /// Make the pre-commit hook run `epistem check --staged`, keeping what it runs now
     Install,
@@ -132,6 +228,9 @@ enum ArtifactCommand {
         /// The record the artifact is evidence for
         #[arg(long, value_name = "ID")]
         record: Option<String>,
+        /// Write the artifact's path and key into this stem of the record, counted from 1
+        #[arg(long, value_name = "N")]
+        stem: Option<usize>,
     },
     /// Fetch an artifact's content from a git-annex remote and print its path
     Get {
@@ -180,22 +279,24 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
             confidence,
             recheck,
             stems,
+            claim,
+            reason,
+            draft,
         } => {
-            let draft = Draft {
+            let record = Draft {
                 id,
                 topic,
                 confidence: *confidence,
                 recheck: recheck.as_deref(),
                 stems,
+                claim: claim.as_deref(),
+                reason: reason.as_deref(),
             };
-            let path = new::create(&store, &draft, date::today()?)?;
-            writeln!(
-                out,
-                "created {path}\n\
-                 Fill in the empty fields. In the body, state the claim in the first paragraph and\n\
-                 the reason for the confidence after it. Then run `epistem index` and `epistem check`."
-            )
-            .map_err(Error::Output)?;
+            new_record(&store, &record, *draft, out)?;
+        }
+        Command::Stem { command } => return stem_command(&store, command, out),
+        Command::Assess { id, confidence } => {
+            assess::assess(&store, id, *confidence, date::today()?, out)?;
         }
         Command::Check(args) => return check(&store, args, out),
         Command::Index => {
@@ -206,7 +307,13 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
             writeln!(out, "{message}").map_err(Error::Output)?;
         }
         Command::Show { id } => show::show(&store, id, date::today()?, out)?,
-        Command::List { state } => show::list(&store, *state, date::today()?, out)?,
+        Command::List { state, cites } => {
+            let filter = Filter {
+                state: *state,
+                cites: cites.as_deref().map(|path| cited_paths(&store, path)),
+            };
+            show::list(&store, &filter, date::today()?, out)?;
+        }
         Command::Hook {
             command: HookCommand::Install,
         } => hook::install(&store, out)?,
@@ -214,9 +321,9 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
             command: HookCommand::Remove,
         } => hook::remove(&store, out)?,
         Command::Artifact {
-            command: ArtifactCommand::Add { file, record },
+            command: ArtifactCommand::Add { file, record, stem },
         } => {
-            artifact::add(&store, file, record.as_deref(), out)?;
+            artifact::add(&store, file, record.as_deref(), *stem, out)?;
         }
         Command::Artifact {
             command: ArtifactCommand::Get { path },
@@ -225,6 +332,139 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `epistem new`: creates the record, lists it in the block, and says what comes next.
+/// `skeleton` says that the record was written with fields left empty.
+fn new_record(
+    store: &Store,
+    draft: &Draft,
+    skeleton: bool,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let path = new::create(store, draft, date::today()?)?;
+    writeln!(out, "created {path}").map_err(Error::Output)?;
+    // The record is listed at once, so that it does not start with an error about the
+    // block. Another record without a usable topic stops the block from being written,
+    // and `epistem check` reports that record.
+    let listed = match index::write(store) {
+        Ok(_) => format!("listed it in {AGENTS_FILE}"),
+        Err(err) => format!(
+            "{AGENTS_FILE} was not updated ({}): run `epistem index` once that is fixed",
+            err.chain()
+        ),
+    };
+    let id = draft.id;
+    let next = if skeleton {
+        format!(
+            "Fill in what `epistem check` reports as empty or missing. In the body, the claim\n\
+             comes first and the reason for the confidence after it.\n\
+             `epistem stem add {id} <provenance> name=value...` adds evidence."
+        )
+    } else {
+        format!("Add evidence with `epistem stem add {id} <provenance> name=value...`.")
+    };
+    writeln!(out, "{listed}\n{next}").map_err(Error::Output)
+}
+
+/// `epistem stem add` and `epistem stem refresh`. The exit code is 1 when a refresh
+/// found evidence that differs and recorded nothing.
+fn stem_command(
+    store: &Store,
+    command: &StemCommand,
+    out: &mut dyn Write,
+) -> Result<ExitCode, Error> {
+    let today = date::today()?;
+    match command {
+        StemCommand::Add {
+            id,
+            provenance,
+            fields,
+        } => stem::add(store, id, *provenance, fields, today, &mut piped_input, out)?,
+        StemCommand::Refresh {
+            id,
+            selectors,
+            accept,
+        } => {
+            let (number, lines) = refresh_selectors(selectors)?;
+            let request = Refresh {
+                id,
+                number,
+                lines,
+                accept: *accept,
+            };
+            if !stem::refresh(store, &request, today, &mut piped_input, out)? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Everything on standard input, or `None` when it is a terminal or holds nothing.
+fn piped_input() -> Option<String> {
+    let mut stdin = io::stdin();
+    if stdin.is_terminal() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    stdin.read_to_end(&mut bytes).ok()?;
+    (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The stem number and the `lines=` range among the arguments of `epistem stem refresh`.
+fn refresh_selectors(selectors: &[String]) -> Result<(Option<usize>, Option<&str>), Error> {
+    let mut number = None;
+    let mut lines = None;
+    for selector in selectors {
+        let repeated = if let Some(range) = selector.strip_prefix("lines=") {
+            lines.replace(range).is_some()
+        } else if let Ok(parsed) = selector.parse() {
+            number.replace(parsed).is_some()
+        } else {
+            return Err(Error::Invalid(format!(
+                "`{selector}` is not a stem number or `lines=<n>-<m>`"
+            )));
+        };
+        if repeated {
+            return Err(Error::Invalid(format!("`{selector}` repeats an argument")));
+        }
+    }
+    Ok((number, lines))
+}
+
+/// The ways a path given on the command line can name a file that a stem cites: as it
+/// was typed, and relative to the repository root when it was typed relative to the
+/// current directory or as an absolute path.
+fn cited_paths(store: &Store, path: &std::path::Path) -> Vec<String> {
+    let typed = path.to_string_lossy();
+    let typed = typed.strip_prefix("./").unwrap_or(&typed);
+    let mut paths = vec![typed.trim_end_matches('/').to_owned()];
+    // git reports the root with symbolic links resolved, so the current directory is
+    // resolved the same way before the root is cut off.
+    let from_here = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .map(|dir| dir.join(path));
+    if let Ok(full) = from_here {
+        let mut parts: Vec<std::path::Component> = Vec::new();
+        for part in full.components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    parts.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => parts.push(other),
+            }
+        }
+        let full: PathBuf = parts.iter().collect();
+        if let Ok(relative) = full.strip_prefix(store.root()) {
+            let relative = relative.to_string_lossy().into_owned();
+            if !paths.contains(&relative) {
+                paths.push(relative);
+            }
+        }
+    }
+    paths
 }
 
 /// The findings of `epistem check` on `store`, or `None` when the repository has no

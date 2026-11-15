@@ -5,8 +5,9 @@ use std::io::Write;
 use jiff::civil::Date;
 
 use crate::error::Error;
+use crate::provenance::Provenance;
 use crate::state::{self, Assessment, State};
-use crate::store::{RecordFile, Store};
+use crate::store::{RecordFile, STORE_DIR, Store};
 
 /// One line per record: id, state, confidence, topic.
 fn list_line(file: &RecordFile, assessment: &Assessment) -> String {
@@ -51,20 +52,59 @@ fn render(file: &RecordFile, assessment: &Assessment) -> String {
     lines.join("\n") + "\n"
 }
 
-/// Prints the records in the store, one per line. With `only`, prints the records in
-/// that state, and nothing when there are none.
+/// The last line of a listing of the records that need a recheck.
+const RECHECK_POINTER: &str = "`epistem show <id>` says how to recheck a record.";
+
+/// Which records `epistem list` prints. An empty filter prints all of them.
+#[derive(Debug, Default)]
+pub(crate) struct Filter {
+    /// Only records in this state.
+    pub(crate) state: Option<State>,
+    /// Only records that cite one of these paths, each relative to the repository root
+    /// or, for an artifact, to the store directory. `None` does not filter.
+    pub(crate) cites: Option<Vec<String>>,
+}
+
+/// Whether a stem of the record cites one of `paths`: a `source` stem by its `path`, or
+/// any stem by its `artifact`.
+fn cites(file: &RecordFile, paths: &[String]) -> bool {
+    file.stems().iter().any(|stem| {
+        let source = (stem.provenance == Some(Provenance::Source))
+            .then(|| stem.text("path"))
+            .flatten();
+        let artifact = stem.text("artifact");
+        paths.iter().any(|path| {
+            source == Some(path.as_str())
+                || artifact.is_some_and(|artifact| {
+                    artifact == path || format!("{STORE_DIR}/{artifact}") == *path
+                })
+        })
+    })
+}
+
+/// Prints the records in the store that pass `filter`, one per line, and nothing when
+/// there are none.
 pub(crate) fn list(
     store: &Store,
-    only: Option<State>,
+    filter: &Filter,
     today: Date,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     let files = store.load()?;
     let assessments = state::assess(store.root(), &files, today);
+    let mut printed = false;
     for (file, assessment) in files.iter().zip(&assessments) {
-        if only.is_none_or(|state| state == assessment.state) {
+        let in_state = filter.state.is_none_or(|state| state == assessment.state);
+        let cited = filter.cites.as_ref().is_none_or(|paths| cites(file, paths));
+        if in_state && cited {
             writeln!(out, "{}", list_line(file, assessment)).map_err(Error::Output)?;
+            printed = true;
         }
+    }
+    // This listing is what a session-start hook puts in front of an agent, which then
+    // knows that a record is stale and not what to do about it.
+    if printed && filter.state == Some(State::NeedsRecheck) {
+        writeln!(out, "{RECHECK_POINTER}").map_err(Error::Output)?;
     }
     Ok(())
 }
@@ -112,7 +152,7 @@ mod tests {
         let (file, assessment) = assessed(record("batch-limit", EXPIRED));
         let shown = render(&file, &assessment);
         let expected_head = "batch-limit [needs-recheck] confidence: high\n\
-                             - stem 1 (command): expired on 2026-10-01\n\
+                             - stem 1 (command): expired on 2026-10-01: run the command again and pipe its output to `epistem stem refresh batch-limit 1`\n\
                              Recheck before relying on it: Run `paylane limits`.\n\n+++\n";
         assert!(shown.starts_with(expected_head), "{shown}");
         assert!(shown.ends_with("\nA claim.\n"), "{shown}");

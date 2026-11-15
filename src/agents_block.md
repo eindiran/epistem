@@ -12,3 +12,6 @@ on what it covers.
 Record what you learn while working on a task so that later agents do not have to
 rediscover it. Add a record only for a finding that took effort to establish, is not
 evident from the code, and is likely to be needed again. `epistem new` creates one.
+Evidence is added with `epistem stem add` and rechecked with `epistem stem refresh`,
+which quote a file's lines and take a command's output on standard input, so that what
+is recorded is what was printed.

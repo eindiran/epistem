@@ -85,7 +85,8 @@ flowchart LR
 
 A record is a Markdown file with TOML front matter between `+++` lines. The body states
 the claim in its first paragraph, then the reason for the confidence, then anything a
-reader needs to interpret the stems.
+reader needs to interpret the stems. A record states one claim. A second finding gets a
+second record, so that each claim has its own evidence, confidence, and recheck.
 
 ```markdown
 +++
@@ -177,11 +178,19 @@ are `Proposed`.
 - `output` is an excerpt with a line limit. The command in `run` regenerates the rest.
   No number is set for the limit and it is not enforced. The record size limit in
   [Budget](#budget) bounds it.
-- `run` is one command. A method with several steps goes in a script committed to the
+- `run` is one command: the exact command line that printed `output`, written so that
+  it can be run again. Nothing in it is shortened, and a description does not stand in
+  for it, since a `run` that cannot be run again cannot be rechecked. A method with
+  several steps, or a command too long for one line, goes in a script committed to the
   repository, and `run` is the command that runs it. The script prints the lines that
   `output` quotes, with values that differ between runs masked, so a recheck is one
   command and a comparison. A sequence of steps described in prose cannot be rerun as
   written. `Proposed`.
+- epistem never runs the command in `run`. The writer runs it and gives epistem the
+  output on standard input, both when the stem is added and when it is rechecked. An
+  agent's harness shows the commands the agent runs and can refuse them. A tool that
+  ran whatever a record's `run` field holds would run those commands under its own
+  name, where the harness does not see them. `Proposed`.
 - There is no ordering of provenances. A datasheet outranks a measurement for a rated
   limit, and a measurement outranks a datasheet for what one board does.
 - A one-step inference is not worth a record. A `record` stem is for a conclusion that
@@ -226,6 +235,8 @@ promoted. `Decided`.
 | `epistem check` fails a record that has `assessed` when it is before the `observed` of one of its stems. A stem dated after today is left out of this, since it is an error of its own | Proposed |
 | A record whose stems differ from the record at `--base`, by default `HEAD`, while `confidence` and `assessed` are both as they were is an error in `epistem check` | Decided |
 | Adding `assessed` to a record that had none is a change. Reordering stems is not. A record that is not in the base has nothing to compare with | Proposed |
+| A stem that differs from the base only in `observed` and `expires` has not changed. A recheck that finds the same output or quote moves those dates and confirms what the stem said | Proposed |
+| `epistem stem refresh` sets `assessed` to today when it finds the evidence unchanged and the record has the field. The tool then writes a judgment date, on the ground that the same evidence supports the same judgment | Proposed |
 | `epistem new` writes no default value. `confidence` stays empty, and fails the check, until the writer sets it | Proposed |
 
 The first three match the wording the eval used, which produced labels that tracked the
@@ -363,6 +374,9 @@ on what it covers.
 Record what you learn while working on a task so that later agents do not have to
 rediscover it. Add a record only for a finding that took effort to establish, is not
 evident from the code, and is likely to be needed again. `epistem new` creates one.
+Evidence is added with `epistem stem add` and rechecked with `epistem stem refresh`,
+which quote a file's lines and take a command's output on standard input, so that what
+is recorded is what was printed.
 <!-- epistem:end -->
 ```
 
@@ -374,6 +388,7 @@ evident from the code, and is likely to be needed again. `epistem new` creates o
 | "Record what you learn" | Measured. Without it no run added a note. With it and no gate, 35 of 36 runs added one note about the fact the task needed from outside the repository, and none added more |
 | Write gate | Measured on a finding that took one command to establish. Adding the gate cut that note from 18 of 18 runs to 9 on one model and from 17 of 18 to 0 on the other, and the agents said the finding took no effort. Not measured on a finding that did take effort |
 | No budget in the block | Measured. Stating a limit that left room for one note cut note writing further, to 2 of 18 and 0 of 18. `epistem check` enforces the budget |
+| The sentence that names `epistem stem add` and `epistem stem refresh` | Untested. Added after an agent rechecked a record by rewriting the file, with a paraphrase where the command's output belonged. The tool cannot tell a paraphrase from output, so the block says how output gets recorded. The sentences before it are unchanged. `Proposed` |
 
 Claude Code does not load a bare `AGENTS.md` in every layout. A `CLAUDE.md` containing
 `@AGENTS.md` loads on the versions tested. Other harnesses are untested.
@@ -389,15 +404,72 @@ Claude Code does not load a bare `AGENTS.md` in every layout. A `CLAUDE.md` cont
 | `epistem check --agent-hook` | For agent harness hooks. A failing run prints on standard error and exits with 2, and a passing run prints nothing | Proposed |
 | `epistem hook install`, `epistem hook remove` | Adds a marked block that runs `epistem check --staged` to the git pre-commit hook, or removes it | Proposed |
 | `epistem artifact add <file> [--record <id>]` | Annexes a file under `.artifacts/<id>/` and prints its path and key as the `artifact` and `key` lines of a stem. `--record` is not needed for a file already at that path | Decided |
+| `epistem artifact add --stem <n>` | Also writes the two lines into that stem of the record. Adding content that is already annexed at that path succeeds and prints the same lines | Proposed |
 | `epistem artifact get <path>` | Fetches an artifact's content from a remote and prints the file's absolute path | Decided |
 | `epistem index` | Regenerates the `AGENTS.md` block | Proposed |
 | `epistem init` | Creates the directory, initializes git-annex, sets `annex.dotfiles`, writes the `AGENTS.md` block | Proposed |
-| `epistem new <id> --topic <text> [--confidence <value>] [--recheck <text>] [--stem <provenance>]...` | Creates a record with the required fields for its stems, left empty for the writer | Proposed |
-| `epistem show <id>`, `epistem list [--state <state>]` | Prints records with their computed state. `list` is in record id order. `--state` limits it to one state and prints nothing when no record is in it | Proposed |
+| `epistem new <id> --topic <text> --confidence <value> --recheck <text> --claim <text> [--reason <text>]` | Creates a record and regenerates the `AGENTS.md` block. `--claim` and `--reason` write the body. The three options are required, and one that is missing is a usage error before any file exists | Proposed |
+| `epistem new <id> --topic <text> --draft [--stem <provenance>]...` | Writes a skeleton: what was not given is left empty for the writer, and `--stem` adds a stem with its required fields empty | Proposed |
+| `epistem stem add <id> <provenance> [name=value]...` | Adds a stem with those fields. For a `source` stem, `lines=<n>-<m>` quotes lines of the file and `sha256=auto` computes its digest. A `command` stem reads its output from standard input | Proposed |
+| `epistem stem refresh <id> [<n>] [lines=<n>-<m>] [--accept]` | Rechecks a `command` stem against the output on standard input, or a `source` stem against its file | Proposed |
+| `epistem assess <id> [--confidence <value>]` | Sets `assessed` to today, and `confidence` when given | Proposed |
+| `epistem show <id>`, `epistem list [--state <state>] [--cites <path>]` | Prints records with their computed state. `list` is in record id order. `--state` limits it to one state. `--cites` limits it to records with a `source` stem on that file or an artifact at that path. Nothing is printed when no record passes | Proposed |
 
 Exit codes: 0 on success, 1 when `epistem check` found an error, 2 when a command could
 not be carried out. A warning does not change the exit code unless `--strict` is given.
 `Proposed`.
+
+The commands that write a record. `Proposed`.
+
+- Writing evidence by hand is where records go wrong: a quote of code needs escapes in
+  a TOML basic string, and a missed one makes the file unreadable. `stem add` takes
+  `name=value` fields and writes the TOML. Text with a quote or a backslash is written
+  as a literal string, and text of several lines as a multi-line literal string.
+- `stem add` writes a whole stem or nothing. A stem with a missing or invalid field is
+  refused, and the error lists every problem in the words `epistem check` uses.
+  `observed` defaults to today, and `expires` to 30 days after `observed` where the
+  provenance requires one.
+- `stem refresh` compares a `command` stem with the output on standard input, without
+  regard to whitespace at the end. The same output moves `observed` to today and
+  `expires` to keep the period the stem had. Different output is shown as a diff and
+  changes nothing unless `--accept` is given. For a `source` stem, `lines=` quotes the
+  file again, and without it the command reports whether the quote or digest still
+  matches. `--accept` records a new digest. The exit code is 1 when the evidence
+  differs and nothing was recorded. Stems of the other provenances are rechecked by the
+  writer.
+- A recheck that confirms a record passes `epistem check` with no further edit, since
+  dates are not evidence. A recheck that changes the evidence leaves the judgment to
+  the writer, and `epistem assess` records it.
+- These commands change the front matter in place: a value is replaced where it stands
+  and a new field or stem is added as new lines. Comments, field order, and the rest of
+  the file stay. The result is parsed before it is saved, and a layout the edit did not
+  handle, such as stems written as inline tables, is refused with a message to edit the
+  file by hand.
+- A finding names the command that deals with it: `stem refresh` for an expired
+  `command` stem and for a `source` stem that no longer matches, and `assess` for the
+  two confidence checks. A front matter that does not parse says to use a literal
+  string or `stem add`.
+- `epistem new` regenerates the block, so a new record does not start with an
+  `index-block` error. `epistem index` is still needed after a record is deleted or its
+  `topic` is edited.
+- `epistem new` requires `--confidence`, `--recheck`, and `--claim`. A record created
+  with one of them missing has an empty field, and the writer then opens the file to
+  fill it in, which is the hand editing these commands exist to avoid. `--draft` asks
+  for the skeleton.
+- An agent meets a stale record in the listing of a session-start hook or in
+  `epistem show`, before it has run `epistem check`. The listing for
+  `--state needs-recheck` ends with a line that points to `epistem show`, and
+  `epistem show` gives each stale stem with the `stem refresh` command for it, in the
+  words of the finding.
+- When `stem refresh` records evidence that differs, it says that the claim in the body
+  was written for the old evidence and has to be read again. `epistem check` passes
+  once the confidence is judged, whatever the body says.
+- Two rules are stated in the help that an agent reads before it writes, and no check
+  enforces them. The help of `epistem new` and of `--claim` says that a record states
+  one claim. The help of `epistem stem add` says that `run` is the exact command line,
+  not shortened and not described, and that a command too long for one line goes in a
+  committed script. In a live run an agent put two findings in one record and wrote a
+  `run` with an ellipsis in it.
 
 How `epistem check` behaves where hooks run it. `Proposed`.
 

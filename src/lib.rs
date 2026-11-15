@@ -10,10 +10,12 @@
 
 mod annex;
 mod artifact;
+mod assess;
 mod budget;
 mod check;
 mod cli;
 mod date;
+mod edit;
 mod error;
 mod git;
 mod hook;
@@ -27,6 +29,7 @@ mod secrets;
 mod show;
 mod staged;
 mod state;
+mod stem;
 mod store;
 
 pub use cli::{Cli, run};

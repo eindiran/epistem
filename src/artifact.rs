@@ -9,10 +9,13 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use crate::annex;
+use crate::edit::Change;
 use crate::error::Error;
 use crate::new::toml_string;
 use crate::record::is_slug;
-use crate::store::{ARTIFACTS_DIR, STORE_DIR, Store};
+use crate::state::sha256_hex;
+use crate::stem;
+use crate::store::{ARTIFACTS_DIR, STORE_DIR, Store, record_rel_path};
 
 fn invalid(message: String) -> Error {
     Error::Invalid(message)
@@ -66,28 +69,35 @@ fn require_store(store: &Store) -> Result<(), Error> {
     Ok(())
 }
 
-/// Annexes `file` as an artifact of `record` and prints the `artifact` and `key` lines
-/// for a stem.
-///
-/// A file outside the store is copied in and the original is left where it is. A file
-/// already at `.artifacts/<record-id>/<file>` is annexed in place, and `record` may then
-/// be omitted.
-pub(crate) fn add(
-    store: &Store,
-    file: &Path,
-    record: Option<&str>,
-    out: &mut dyn Write,
-) -> Result<(), Error> {
-    require_store(store)?;
-    let source = absolute(file)?;
-    let metadata = fs::symlink_metadata(&source).map_err(|source_err| Error::Read {
-        path: source.clone(),
-        source: source_err,
-    })?;
-    if metadata.is_dir() {
-        return Err(invalid(format!("{} is a directory", file.display())));
-    }
+/// Whether the git-annex key `key` names the content `bytes`. A key of the backend that
+/// `epistem artifact add` uses is `SHA256E-s<size>--<digest>` with an optional file
+/// extension.
+fn key_names(key: &str, bytes: &[u8]) -> bool {
+    let Some((size, digest)) = key
+        .strip_prefix("SHA256E-s")
+        .and_then(|rest| rest.split_once("--"))
+    else {
+        return false;
+    };
+    let digest = digest.split('.').next().unwrap_or_default();
+    size.parse() == Ok(bytes.len()) && digest == sha256_hex(bytes)
+}
 
+/// Where `epistem artifact add` puts a file.
+struct Place {
+    record_id: String,
+    /// The artifact's path relative to the store directory, as a stem cites it.
+    artifact: String,
+    /// The artifact's path relative to the repository root.
+    rel_path: String,
+    destination: PathBuf,
+    /// Whether the file comes from outside the store and has to be copied in.
+    copied: bool,
+}
+
+/// Works out where the file at `source` goes. A file under the artifact directory stays
+/// where it is, and names its record by its directory.
+fn place(store: &Store, file: &Path, source: &Path, record: Option<&str>) -> Result<Place, Error> {
     let artifacts = artifacts_dir(store);
     let (record_id, name, copied) = if let Ok(inside) = source.strip_prefix(&artifacts) {
         let [in_place_record, name] = names(inside).unwrap_or_default()[..] else {
@@ -116,34 +126,100 @@ pub(crate) fn add(
     if !is_slug(&record_id) {
         return Err(invalid(format!("`{record_id}` is not a valid record id")));
     }
-
     let artifact = format!("{ARTIFACTS_DIR}/{record_id}/{name}");
-    let rel_path = format!("{STORE_DIR}/{artifact}");
-    let destination = artifacts.join(&record_id).join(&name);
-    if copied {
-        if fs::symlink_metadata(&destination).is_ok() {
-            return Err(invalid(format!("{rel_path} already exists")));
-        }
+    Ok(Place {
+        rel_path: format!("{STORE_DIR}/{artifact}"),
+        destination: artifacts.join(&record_id).join(&name),
+        record_id,
+        artifact,
+        copied,
+    })
+}
+
+/// Puts the file at `source` in its place as a locked annexed file and returns its key.
+/// A file with the same content that is already there is left as it is.
+fn annex_at(store: &Store, source: &Path, place: &Place) -> Result<String, Error> {
+    let Place {
+        rel_path,
+        destination,
+        copied,
+        ..
+    } = place;
+    if *copied && fs::symlink_metadata(destination).is_ok() {
+        let bytes = fs::read(source).map_err(|source_err| Error::Read {
+            path: source.to_path_buf(),
+            source: source_err,
+        })?;
+        return match annex::lookup_key(store.root(), rel_path) {
+            Ok(key) if key_names(&key, &bytes) => Ok(key),
+            _ => Err(invalid(format!(
+                "{rel_path} already exists with other content: remove it or add the file under another name"
+            ))),
+        };
+    }
+    if *copied {
         let write_error = |source| Error::Write {
             path: destination.clone(),
             source,
         };
-        fs::create_dir_all(artifacts.join(&record_id)).map_err(write_error)?;
-        fs::copy(&source, &destination).map_err(write_error)?;
-    }
-
-    let key = match annex::add(store.root(), &rel_path) {
-        Ok(key) => key,
-        Err(err) => {
-            if copied {
-                // The copy is not an artifact until it is annexed. If removing it fails
-                // too, the error from git-annex is the one to report.
-                let _ = fs::remove_file(&destination);
-            }
-            return Err(err);
+        if let Some(dir) = destination.parent() {
+            fs::create_dir_all(dir).map_err(write_error)?;
         }
+        fs::copy(source, destination).map_err(write_error)?;
+    }
+    annex::add(store.root(), rel_path).inspect_err(|_| {
+        if *copied {
+            // The copy is not an artifact until it is annexed. If removing it fails
+            // too, the error from git-annex is the one to report.
+            let _ = fs::remove_file(destination);
+        }
+    })
+}
+
+/// Annexes `file` as an artifact of `record` and prints the `artifact` and `key` lines
+/// for a stem. With `stem_number`, also writes them into that stem of the record.
+///
+/// A file outside the store is copied in and the original is left where it is. A file
+/// already at `.artifacts/<record-id>/<file>` is annexed in place, and `record` may then
+/// be omitted. Adding the same content to the same place again changes nothing and
+/// prints the same lines.
+pub(crate) fn add(
+    store: &Store,
+    file: &Path,
+    record: Option<&str>,
+    stem_number: Option<usize>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    require_store(store)?;
+    let source = absolute(file)?;
+    let metadata = fs::symlink_metadata(&source).map_err(|source_err| Error::Read {
+        path: source.clone(),
+        source: source_err,
+    })?;
+    if metadata.is_dir() {
+        return Err(invalid(format!("{} is a directory", file.display())));
+    }
+    let place = place(store, file, &source, record)?;
+    let record_path = record_rel_path(&place.record_id);
+
+    // The record is read before anything is annexed, so that a stem that is not there
+    // stops the command while nothing has changed.
+    let record_text = match stem_number {
+        Some(number) => {
+            let (text, parsed) = stem::load(store, &place.record_id)?;
+            if number == 0 || number > parsed.record.stems.len() {
+                return Err(invalid(format!("{record_path} has no stem {number}")));
+            }
+            Some(text)
+        }
+        None => None,
     };
-    if !fs::symlink_metadata(&destination).is_ok_and(|metadata| metadata.is_symlink()) {
+
+    let key = annex_at(store, &source, &place)?;
+    let Place {
+        artifact, rel_path, ..
+    } = &place;
+    if !fs::symlink_metadata(&place.destination).is_ok_and(|metadata| metadata.is_symlink()) {
         return Err(invalid(format!(
             "{rel_path} was not added as a locked annexed file"
         )));
@@ -151,10 +227,25 @@ pub(crate) fn add(
     writeln!(
         out,
         "artifact = {}\nkey = {}",
-        toml_string(&artifact),
+        toml_string(artifact),
         toml_string(&key)
     )
-    .map_err(Error::Output)
+    .map_err(Error::Output)?;
+
+    if let (Some(number), Some(text)) = (stem_number, record_text) {
+        let changes = [
+            Change::stem_text(number, "artifact", artifact),
+            Change::stem_text(number, "key", &key),
+        ];
+        stem::save(store, &place.record_id, &text, &changes, |record| {
+            record.stems.get(number - 1).is_some_and(|stem| {
+                stem.text("artifact") == Some(artifact.as_str())
+                    && stem.text("key") == Some(key.as_str())
+            })
+        })?;
+        writeln!(out, "wrote them into stem {number} of {record_path}").map_err(Error::Output)?;
+    }
+    Ok(())
 }
 
 /// Finds the artifact that `path` names: as a stem cites it (`.artifacts/...`), relative

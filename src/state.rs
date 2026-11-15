@@ -60,11 +60,12 @@ pub(crate) struct Assessment {
 
 /// Collapses runs of whitespace, so that reindenting or rewrapping a file does not break
 /// a quote of it.
-fn normalize(text: &str) -> String {
+pub(crate) fn normalize(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+/// The SHA-256 digest of `bytes` as lowercase hexadecimal.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .fold(String::with_capacity(64), |mut hex, byte| {
@@ -107,6 +108,20 @@ pub(crate) fn source_drift(root: &Path, stem: &Stem) -> Vec<String> {
 pub(crate) fn expired(stem: &Stem, today: Date) -> Option<&str> {
     let expires = stem.text("expires")?;
     (date::parse(expires)? < today).then_some(expires)
+}
+
+/// How to recheck stem `number` of the record `id` with a command, for the end of a line
+/// about it. Empty for a stem that only its writer can recheck.
+pub(crate) fn refresh_hint(id: &str, number: usize, stem: &Stem) -> String {
+    match stem.provenance {
+        Some(Provenance::Command) => format!(
+            ": run the command again and pipe its output to `epistem stem refresh {id} {number}`"
+        ),
+        Some(Provenance::Source) => format!(
+            ": quote the file again with `epistem stem refresh {id} {number} lines=<n>-<m>`"
+        ),
+        _ => String::new(),
+    }
 }
 
 /// The record a `record` stem is inferred from.
@@ -303,15 +318,18 @@ fn assess_alone(root: &Path, file: &RecordFile, today: Date) -> Assessment {
     let mut reasons = Vec::new();
     for (index, stem) in stems.iter().enumerate() {
         let label = stem.label(index);
+        // The same line `epistem check` prints, so that `epistem show` also says what
+        // to do about a stale stem.
+        let hint = refresh_hint(&file.file_id, index + 1, stem);
         if stem.provenance == Some(Provenance::Source) {
             reasons.extend(
                 source_drift(root, stem)
                     .into_iter()
-                    .map(|drift| format!("{label}: {drift}")),
+                    .map(|drift| format!("{label}: {drift}{hint}")),
             );
         }
         if let Some(expires) = expired(stem, today) {
-            reasons.push(format!("{label}: expired on {expires}"));
+            reasons.push(format!("{label}: expired on {expires}{hint}"));
         }
     }
     let state = if reasons.is_empty() {
@@ -374,14 +392,18 @@ mod tests {
         assert_eq!(assessed[0].state, State::NeedsRecheck);
         assert_eq!(
             assessed[0].reasons,
-            ["stem 1 (source): the quote is not in `src/net.rs`"]
+            [
+                "stem 1 (source): the quote is not in `src/net.rs`: quote the file again with `epistem stem refresh r 1 lines=<n>-<m>`"
+            ]
         );
 
         fs::remove_file(&code).unwrap();
         let assessed = assess(dir.path(), &files, TODAY);
         assert_eq!(
             assessed[0].reasons,
-            ["stem 1 (source): `src/net.rs` does not exist"]
+            [
+                "stem 1 (source): `src/net.rs` does not exist: quote the file again with `epistem stem refresh r 1 lines=<n>-<m>`"
+            ]
         );
     }
 
@@ -431,7 +453,9 @@ mod tests {
         assert_eq!(assessed[1].state, State::NeedsRecheck);
         assert_eq!(
             assessed[1].reasons,
-            ["stem 1 (command): expired on 2026-11-13"]
+            [
+                "stem 1 (command): expired on 2026-11-13: run the command again and pipe its output to `epistem stem refresh yesterday 1`"
+            ]
         );
     }
 
@@ -539,7 +563,9 @@ mod tests {
         assert_eq!(assessed[1].state, State::NeedsRecheck);
         assert_eq!(
             assessed[1].reasons,
-            ["stem 1 (source): `gone.rs` does not exist"]
+            [
+                "stem 1 (source): `gone.rs` does not exist: quote the file again with `epistem stem refresh stale 1 lines=<n>-<m>`"
+            ]
         );
     }
 

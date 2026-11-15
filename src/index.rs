@@ -201,7 +201,15 @@ mod tests {
              Record what you learn";
         assert!(block.contains(expected_middle), "{block}");
         assert!(block.starts_with("<!-- epistem:begin -->\n## Project knowledge\n\n"));
-        assert!(block.ends_with("`epistem new` creates one.\n<!-- epistem:end -->"));
+        // The sentences that were measured stay word for word, and the commands that
+        // write evidence are named after them.
+        assert!(block.contains(
+            "Record what you learn while working on a task so that later agents do not have to\n\
+             rediscover it. Add a record only for a finding that took effort to establish, is not\n\
+             evident from the code, and is likely to be needed again. `epistem new` creates one.\n\
+             Evidence is added with `epistem stem add` and rechecked with `epistem stem refresh`,\n"
+        ));
+        assert!(block.ends_with("is recorded is what was printed.\n<!-- epistem:end -->"));
         assert!(block.contains("Records are in `epistem/`, one file per topic."));
         assert!(!block.contains("{{"), "{block}");
     }

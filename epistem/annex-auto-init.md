@@ -2,6 +2,7 @@
 id = "annex-auto-init"
 topic = "when git-annex initializes a clone by itself, and what that writes"
 confidence = "high"
+assessed = "2026-11-14"
 recheck = "From the repository root, run the `run` line of the `command` stem and compare what it prints with `output`."
 
 [[stem]]
@@ -13,7 +14,7 @@ fresh clone: annex.uuid unset
 after epistem list: annex.uuid unset
 after epistem show demo: annex.uuid unset
 after epistem index: annex.uuid unset
-after epistem new other --topic t: annex.uuid unset
+after epistem new other --topic t --draft: annex.uuid unset
 after epistem check: annex.uuid set
 git config: annex.uuid=UUID
 git config: annex.version=10

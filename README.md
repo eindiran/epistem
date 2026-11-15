@@ -34,43 +34,61 @@ epistem init
 `init` creates `epistem/`, runs `git annex init`, sets `annex.dotfiles` for every clone,
 and writes the epistem block into `AGENTS.md`. It can be run again safely.
 
-Create a record, with one `--stem` per piece of evidence:
+Create a record. A record states one claim, and a second finding gets a second record
+with its own evidence, confidence, and recheck. `--confidence`, `--recheck`, and
+`--claim` are required, so the record is complete when the command returns and the file
+does not have to be opened. Without evidence it is a hypothesis:
 
 ```bash
-epistem new sleep-current-rev-b --topic "sleep current of the rev B board" --stem document --stem measurement
+epistem new batch-limit --topic "the batch size limit" --confidence medium --recheck "Read MAX_BATCH in src/limits.py." --claim "A batch holds at most 50 jobs." --reason "Medium: read from the constant, not exercised."
 ```
 
-The file has the required fields for each stem, left empty. Fill them in, set
-`confidence` and `recheck`, and write the body: the claim in the first paragraph, then
-the reason for the confidence. A record with no stems is a hypothesis, and so is a
-record inferred only from hypotheses.
+`new` also lists the record in the `AGENTS.md` block. `--draft` writes a skeleton
+instead, with what was not given left empty for `epistem check` to report. In a body
+written by hand, the claim comes first and the reason for the confidence after it.
 
-`assessed` is an optional field: the day you last judged `confidence` against the
-stems, as `YYYY-MM-DD`. `epistem new` does not write it. When you add or replace a stem
-later and the confidence stays the same, add `assessed` or set it to that day. That is
-how a record says the value was judged again, and it clears the `confidence-unchanged`
-error.
+Add evidence, one stem at a time. `stem add` takes the stem's fields as `name=value`
+and writes them as TOML, so quotes and backslashes need no escaping:
 
-The `run` field of a `command` stem holds one command. When the method has several
-steps, commit a script that carries them out and prints what the record quotes, and
-make `run` the command that runs it. Rechecking the record is then one command.
+```bash
+epistem stem add batch-limit source path=src/limits.py lines=12-14
+```
+
+```bash
+make limits | epistem stem add batch-limit command run="make limits"
+```
+
+- A `source` stem quotes the lines named by `lines=`. `sha256=auto` records the file's
+  digest, for a file that cannot be quoted.
+- A `command` stem reads the command's output from standard input. epistem never runs
+  the command: you run it, where your harness shows it. `run` is the exact command line
+  that printed the output.
+- `observed` is today, and `expires` is 30 days later where the provenance needs one.
+  Give either as a field to choose another date.
+- Nothing is written when a required field is missing. The error lists what is missing.
+- `epistem new --draft --stem <provenance>` writes a stem with empty fields to fill in
+  by hand. Text with quotes or backslashes then goes in a literal string: `'...'` on one
+  line or `'''...'''` over several.
+
+The `run` field of a `command` stem holds one command: the exact command line that
+printed the output, written so that it can be run again. Nothing in it is shortened, and
+a description does not stand in for it. When the method has several steps, or the
+command is too long for one line, commit a script that carries it out and prints what
+the record quotes, and make `run` the command that runs it. Rechecking the record is
+then one command.
 `scripts/measure-annex-init.sh` is the script behind three records in this repository's
 own store.
 
 Attach evidence that cannot be kept as text:
 
 ```bash
-epistem artifact add system-off.ppk2 --record sleep-current-rev-b
+epistem artifact add system-off.ppk2 --record sleep-current-rev-b --stem 2
 ```
 
-This copies the file to `epistem/.artifacts/sleep-current-rev-b/`, annexes it, and
-prints the `artifact` and `key` lines to paste into the stem.
+This copies the file to `epistem/.artifacts/sleep-current-rev-b/`, annexes it, prints
+the `artifact` and `key` lines, and with `--stem` writes them into that stem.
 
-Regenerate the index and lint:
-
-```bash
-epistem index
-```
+Lint the store:
 
 ```bash
 epistem check
@@ -79,17 +97,61 @@ epistem check
 Commit the record, `AGENTS.md`, and the artifact's symbolic link in the same commit as
 the code they describe.
 
+### Rechecking a record
+
+Before editing a file, ask which records cite it:
+
+```bash
+epistem list --cites src/limits.py
+```
+
+`epistem list --state needs-recheck` lists the records with stale evidence, and
+`epistem show <id>` says for each stale stem how to recheck it. Recheck a `command` stem
+by running its command again, and a `source` stem against its file:
+
+```bash
+make limits | epistem stem refresh batch-limit 2
+```
+
+```bash
+epistem stem refresh batch-limit 1 lines=12-14
+```
+
+- Output that is the same as recorded moves `observed` and `expires` forward. Nothing
+  else is needed: dates are not evidence, so `epistem check` asks for no new judgment.
+- Output that differs is shown as a diff and is recorded only with `--accept`. The
+  claim in the body was written for the old evidence, so read it again and correct it.
+  `epistem check` cannot tell whether the body still holds.
+- For a `source` stem, `lines=` quotes the file again. Without it, the command says
+  whether the quote or digest still matches.
+- The stem's number can be left out when the record has one stem that can be refreshed.
+
+When the evidence changed, judge the confidence against it and say so:
+
+```bash
+epistem assess batch-limit --confidence low
+```
+
+`assess` sets `assessed` to today, and the confidence when one is given. `assessed` is
+an optional field: the day the confidence was last judged against the stems. Changing a
+record's stems is an error in `epistem check` until the confidence changes or
+`assessed` is set, and `assess` is how to do that without editing the file.
+
 ## Commands
 
 | Command | Does |
 | --- | --- |
 | `epistem init` | Creates the store directory, initializes git-annex, sets `annex.dotfiles`, writes the `AGENTS.md` block |
-| `epistem new <id> --topic <text> [--confidence low\|medium\|high] [--recheck <text>] [--stem <provenance>]...` | Creates `epistem/<id>.md`. Never overwrites a record |
+| `epistem new <id> --topic <text> --confidence low\|medium\|high --recheck <text> --claim <text> [--reason <text>]` | Creates `epistem/<id>.md` and lists it in the `AGENTS.md` block. `--claim` and `--reason` write the body. Never overwrites a record |
+| `epistem new <id> --topic <text> --draft [--stem <provenance>]...` | Writes a skeleton to fill in by hand. The options above are then optional, and `--stem` adds a stem with empty fields |
+| `epistem stem add <id> <provenance> [name=value]...` | Adds a stem with those fields. `lines=<n>-<m>` and `sha256=auto` read the file of a `source` stem. A `command` stem reads its output from standard input unless `output=` is given |
+| `epistem stem refresh <id> [<n>] [lines=<n>-<m>] [--accept]` | Rechecks a `command` stem against the output on standard input, or a `source` stem against its file. Exits with 1 when the evidence differs and nothing was recorded |
+| `epistem assess <id> [--confidence low\|medium\|high]` | Sets `assessed` to today, and `confidence` when given |
 | `epistem check [--staged] [--strict] [--format text\|json] [--agent-hook] [--base <rev>]` | Lints the store. The checks are listed in the design document, and the flags in [documentation/hooks.md](documentation/hooks.md) |
-| `epistem index` | Rewrites the text between `<!-- epistem:begin -->` and `<!-- epistem:end -->` in `AGENTS.md`. Appends the block when the file has none. Marker lines inside a fenced code block are ignored |
-| `epistem list [--state <state>]` | One line per record, in id order: id, state, confidence, topic. With `--state`, only the records in that state, and no output when there are none |
-| `epistem show <id>` | The record's state, the reasons for it, the recheck procedure when it is needed, then the file |
-| `epistem artifact add <file> [--record <id>]` | Annexes a file as `epistem/.artifacts/<id>/<file>` and prints its path and key. A file already at that path is annexed in place and needs no `--record` |
+| `epistem index` | Rewrites the text between `<!-- epistem:begin -->` and `<!-- epistem:end -->` in `AGENTS.md`. Appends the block when the file has none. Marker lines inside a fenced code block are ignored. Needed by hand after deleting a record or editing a `topic` |
+| `epistem list [--state <state>] [--cites <path>]` | One line per record, in id order: id, state, confidence, topic. `--state` keeps the records in that state. `--cites` keeps the records with a `source` stem on that file or an artifact at that path. No output when there are none. A listing for `--state needs-recheck` ends with a line that points to `epistem show` |
+| `epistem show <id>` | The record's state, the reasons for it with the command that rechecks each stale stem, the recheck procedure when it is needed, then the file |
+| `epistem artifact add <file> [--record <id>] [--stem <n>]` | Annexes a file as `epistem/.artifacts/<id>/<file>` and prints its path and key. `--stem` writes them into that stem. A file already at that path is annexed in place and needs no `--record`. Adding the same content again prints the same lines |
 | `epistem artifact get <path>` | Fetches an artifact's content from a git-annex remote and prints its absolute path. Takes the path as a stem cites it (`.artifacts/<id>/<file>`) or a file path |
 | `epistem hook install`, `epistem hook remove` | Adds `epistem check --staged` to the repository's git pre-commit hook, keeping what the hook runs already, or takes it out again |
 
@@ -126,8 +188,9 @@ The name in brackets identifies the check.
 - `expires` cannot be before the stem's `observed`, and `observed` cannot be more than
   one day after today.
 - Changing a record's stems is an error (`confidence-unchanged`) until `confidence`
-  changes or `assessed` is added or set to a new day. The stems are compared with the
-  record at `HEAD`, or at `--base`.
+  changes or `assessed` is added or set to a new day, which `epistem assess` does. The
+  stems are compared with the record at `HEAD`, or at `--base`. A stem that differs
+  only in `observed` and `expires` has not changed.
 - A record that has `assessed` cannot have it before the `observed` of any stem
   (`confidence-outdated`): the evidence would be newer than the judgment of it.
 - `epistem check` reads the work tree. In a commit hook use `--staged`, which reads what
@@ -221,6 +284,7 @@ make check
 | `record`, `provenance` | The record format: parser, field rules, required fields per provenance |
 | `store` | Paths and loading of record files |
 | `check`, `secrets`, `budget` | The checks |
+| `stem`, `assess`, `edit` | The commands that write evidence and judgments, and the edits to a record's front matter that they share |
 | `staged` | The files the check reads, exported from the git index for `--staged` |
 | `report` | The check's text and JSON output, and when a run fails |
 | `hook` | The git pre-commit hook |

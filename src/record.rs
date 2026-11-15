@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Range;
 use std::path::{Component, Path};
 
 use jiff::civil::Date;
@@ -85,7 +86,8 @@ impl Stem {
     }
 }
 
-fn stem_label(number: usize, provenance: Option<Provenance>) -> String {
+/// How messages name the stem numbered `number`, counted from 1.
+pub(crate) fn stem_label(number: usize, provenance: Option<Provenance>) -> String {
     match provenance {
         Some(provenance) => format!("stem {number} ({provenance})"),
         None => format!("stem {number}"),
@@ -249,8 +251,9 @@ pub(crate) fn parse(text: &str, file_id: &str) -> Result<Parsed, String> {
     })
 }
 
-/// Splits a record into its front matter and the text after the closing fence.
-fn split(text: &str) -> Result<(&str, &str), String> {
+/// The byte range of the front matter in `text`, between the two fence lines, and where
+/// the text after the closing fence starts.
+fn fences(text: &str) -> Result<(Range<usize>, usize), String> {
     let mut lines = text.split_inclusive('\n');
     let first = lines.next().ok_or("the file is empty")?;
     if first.trim_end() != FENCE {
@@ -262,7 +265,7 @@ fn split(text: &str) -> Result<(&str, &str), String> {
     let mut offset = front_start;
     for line in lines {
         if line.trim_end() == FENCE {
-            return Ok((&text[front_start..offset], &text[offset + line.len()..]));
+            return Ok((front_start..offset, offset + line.len()));
         }
         offset += line.len();
     }
@@ -271,21 +274,37 @@ fn split(text: &str) -> Result<(&str, &str), String> {
     ))
 }
 
+/// The byte range of the front matter in the record file `text`, without its fence
+/// lines. Fails with a message when a fence is missing.
+pub(crate) fn front_matter(text: &str) -> Result<Range<usize>, String> {
+    fences(text).map(|(front, _)| front)
+}
+
+/// Splits a record into its front matter and the text after the closing fence.
+fn split(text: &str) -> Result<(&str, &str), String> {
+    let (front, body_start) = fences(text)?;
+    Ok((&text[front], &text[body_start..]))
+}
+
+/// What to do about front matter that does not parse. The usual cause is a quote or a
+/// backslash in a basic string, where each needs an escape.
+const TOML_HELP: &str = "Text with quotes or backslashes goes in a literal string, '...' on one line or '''...''' over several, and `epistem stem add` writes a stem for you";
+
 /// A one-line description of a TOML error, with the line number counted in the file.
 fn describe_toml_error(front: &str, err: &toml::de::Error) -> String {
     let message = err.message();
-    match err.span() {
+    let place = match err.span() {
         Some(span) => {
             let newlines_before = front
                 .char_indices()
                 .filter(|(offset, character)| *offset < span.start && *character == '\n')
                 .count();
             // The front matter starts on line 2, after the opening fence.
-            let line = newlines_before + 2;
-            format!("the front matter is not valid TOML at line {line}: {message}")
+            format!(" at line {}", newlines_before + 2)
         }
-        None => format!("the front matter is not valid TOML: {message}"),
-    }
+        None => String::new(),
+    };
+    format!("the front matter is not valid TOML{place}: {message}. {TOML_HELP}")
 }
 
 /// A required string field of the record. Returns an empty string and reports an issue
@@ -471,7 +490,7 @@ fn is_in_store(path: &str) -> bool {
 
 /// Whether a relative path has only normal components, so that joining it to a directory
 /// cannot leave that directory.
-fn stays_inside(path: &str) -> bool {
+pub(crate) fn stays_inside(path: &str) -> bool {
     Path::new(path)
         .components()
         .all(|component| matches!(component, Component::Normal(_)))
