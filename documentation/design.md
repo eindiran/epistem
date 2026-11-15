@@ -204,7 +204,7 @@ Field values. `Proposed`.
 | `assessed`, on the record | When present, a date in the same form. `epistem check` rejects one more than one day after today, and one that is before the `observed` of a stem |
 | `samples` | An integer of at least 1 |
 | `sha256` | 64 hexadecimal characters, in either case |
-| `path` | Relative to the repository root, with no `..` component, and not inside the store directory. `epistem check` also rejects a path inside `.git/`, a path that git ignores, and a path behind a symbolic link that leaves the repository, since no commit can hold those |
+| `path` | Relative to the repository root, with no `..` component, and not inside the store directory. `epistem check` also rejects a path inside `.git/`, a path that git ignores, and a path behind a symbolic link that leaves the repository, since no commit can hold those. It rejects a path that differs from the file's name in letter case, which opens the file on macOS and names no file on Linux. The finding gives the name from the directory listing, and the file is not read under the cited one |
 | `artifact` | Relative to the store directory, under `.artifacts/` |
 | Every other field | A string that is not empty |
 
@@ -325,6 +325,11 @@ git with the records, and the bytes are in annex remotes. All of this section is
   place. It passes `--backend=SHA256E`, `--force-large`, and `annex.addunlocked=false`
   to `git annex add`, so the clone's settings cannot change the key form, send a small
   file to git, or add the file unlocked. `Proposed`.
+- On Linux every git-annex process is run with `LC_ALL=C.UTF-8`. git-annex decodes file
+  names by the locale, and under one that is not UTF-8 `git annex add` adds nothing for
+  a name that is not ASCII and exits with success. A run of `git annex add` that
+  reports no file and leaves the file without a key is a failure of
+  `epistem artifact add`. The environment is left alone on macOS. `Proposed`.
 - epistem does not create or configure remotes. That is done with git-annex.
 
 Setup for a new store. `epistem init` runs the first two commands:
@@ -460,6 +465,18 @@ The commands that write a record. `Proposed`.
   other's. Output for a `command` stem is read from standard input before the lock is
   taken, since the command that prints it can run for a long time. A file is replaced by
   writing a temporary file beside it and renaming that over it.
+- A command that waits for the lock says so on standard error after 2 seconds and names
+  the lock file. After 30 seconds, or the number of seconds in `EPISTEM_LOCK_TIMEOUT`,
+  it exits with 2. A wait with no message and no limit looks like a hung command to
+  whatever started it. `epistem artifact add` takes the lock only to write the stem,
+  after git-annex has finished, and reads the record again under it: git-annex can take
+  minutes over a large file.
+- A rename needs write permission on the directory alone, so a command first tests that
+  the file it replaces can be written. A file without write permission is left as it
+  is, and the command fails with `cannot write <path>`. `epistem new` tests `AGENTS.md`
+  before it creates the record, so that it does not leave a record that the block
+  cannot list. The rename breaks a hard link: another name of the file keeps the old
+  content.
 - A value with a line that is exactly the front matter fence is written on one line
   with `\n` escapes, so that no line of the file ends the front matter early. A file
   with Windows line endings keeps them: every line a command adds ends the same way,
@@ -508,6 +525,16 @@ How `epistem check` behaves where hooks run it. `Proposed`.
   once. A path added with `git add --intent-to-add` is left out, as the commit leaves it
   out. When the store is in the work tree and none of it is staged, the run says so,
   names `git add epistem AGENTS.md`, and exits with 0.
+- In a staged run, the block and the records can differ because one was staged without
+  the other. `epistem index` then writes nothing, since the block in the work tree is
+  current, so the `index-block` finding names what to stage. A record that the staged
+  block lists and that is in the work tree and not in the index, as after
+  `git add --intent-to-add`, gets `git add epistem/<id>.md`. A block in the work tree
+  that matches the staged records gets `git add AGENTS.md`. In every other case the
+  finding says to run `epistem index`.
+- A staged file of the store whose name is not UTF-8 is not exported, since the name
+  cannot be given back to git as text and not every file system can hold it. A record
+  file with such a name is a `record-format` finding in both modes.
 
 - A commit records the git index. `--staged` checks that, so an unstaged fix does not
   hide a broken record that is staged, and an untracked draft does not fail a commit it
@@ -522,10 +549,15 @@ How `epistem check` behaves where hooks run it. `Proposed`.
   hook's input from standard input, and when that has `stop_hook_active` set to true a
   failing run exits with 0. The agent was already sent back once, and a store it cannot
   fix must not hold the session open. A directory that is not in a repository passes
-  silently. A check that could not run is reported the same way as a failing one.
+  silently. A check that could not run is reported the same way as a failing one. That
+  includes a repository that git refuses to use, such as one owned by another user:
+  git's own message is printed, and only a directory that is in no repository is taken
+  as having no store.
   Because the agent is held only once, the findings of a run that holds it end with a
   line telling it to run `epistem check` again after its fix, since correcting a stem
-  raises `confidence-unchanged`.
+  raises `confidence-unchanged`. The line is left out when `annex-version` is the only
+  failing finding. That finding asks the agent to tell the user, and a line telling it
+  to fix the findings would ask it to install packages.
 - `epistem hook install` writes its block directly after the hook's interpreter line,
   so an `exit` further down cannot skip it. It refuses a hook file generated by the
   pre-commit framework, which would overwrite the block, and a file that is not an
@@ -540,11 +572,11 @@ Checks made by `epistem check`. The name is printed with each finding.
 | Check | Name | Result | Status |
 | --- | --- | --- | --- |
 | A cited key does not match its file, or the cited file is not an annexed artifact | `artifact-key` | Error | Decided |
-| git-annex is older than 10.20261026 | `annex-version` | Error | Decided |
+| git-annex is older than 10.20261026, or missing, in a store that has artifacts | `annex-version` | Error | Decided |
 | An artifact has no known copy | `artifact-copies` | Warning | Decided |
 | No stem cites an artifact | `artifact-uncited` | Warning | Proposed |
 | A file under `.artifacts/` is tracked as an ordinary blob, or as anything other than a locked annexed file | `artifact-blob` | Error | Proposed |
-| A required field for a stem's provenance is missing, or a stem field is invalid | `stem-field` | Error | Proposed |
+| A required field for a stem's provenance is missing, or a stem field is invalid, or a `source` stem cites a path that no commit can hold under that name | `stem-field` | Error | Proposed |
 | A `source` stem's quote is not in its file, or its hash differs | `source-drift` | Error | Proposed |
 | A `record` stem names a record that does not exist | `premise-missing` | Error | Proposed |
 | The `AGENTS.md` block differs from what `epistem index` would write | `index-block` | Error | Proposed |
@@ -553,12 +585,21 @@ Checks made by `epistem check`. The name is printed with each finding.
 | A record's stems changed and neither its `confidence` nor its `assessed` did | `confidence-unchanged` | Error | Decided |
 | A record has `assessed`, and it is before the `observed` of one of its stems | `confidence-outdated` | Error | Proposed |
 | A record contains something that looks like a secret | `secret` | Error | Proposed |
-| A record file is malformed: no front matter, invalid TOML, a missing or invalid record field, or an empty body | `record-format` | Error | Proposed |
+| A record file is malformed: no front matter, invalid TOML, a missing or invalid record field, an empty body, or a file name that is not UTF-8 | `record-format` | Error | Proposed |
 | A Markdown file is in a subdirectory of the store other than `.artifacts/`. Records are read only from the store directory itself | `record-location` | Error | Proposed |
+| A temporary file of a command, `.epistem-*.tmp`, is beside `AGENTS.md` or in the store directory | `temporary-file` | Warning in the work tree, error when staged | Proposed |
 
-- git-annex is required only when the store has artifacts. Without it, a store with a
-  tracked file under `.artifacts/` or a stem that cites one fails `annex-version`. An
-  old git-annex fails the check in any store and is not run on the repository.
+- git-annex is required only when the store has artifacts: a tracked file under
+  `.artifacts/` or a stem that cites one. Such a store fails `annex-version` when
+  git-annex is missing or older than the minimum, and an old one is not run on the
+  repository. A store without artifacts is checked without asking for git-annex, so the
+  older package of a distribution does not fail it. The finding says that installing or
+  upgrading is for the person who runs the machine, since its reader may be an agent in
+  a hook. That an old git-annex passes a store without artifacts is `Proposed`.
+- A command stopped between writing a temporary file and renaming it leaves the file
+  behind. In the work tree it is a warning, since a command that is running has one for
+  a moment. Staged, it would be committed, so it is an error with
+  `git rm --cached <path>` as the fix.
 - The secret scan is built in. It matches private key blocks, passwords inside URLs,
   and the token formats of AWS, GitHub, Slack, Google, JSON Web Tokens, and keys with
   an `sk-` prefix. It has no rule for a generic `password = ...` assignment, which a

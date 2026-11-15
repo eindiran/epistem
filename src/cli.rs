@@ -24,7 +24,7 @@ use crate::report::{self, Format, Report};
 use crate::show::{self, Filter};
 use crate::state::State;
 use crate::stem::{self, Refresh};
-use crate::store::{AGENTS_FILE, STORE_DIR, Store};
+use crate::store::{self, AGENTS_FILE, STORE_DIR, Store};
 
 /// A store of project knowledge written by and for coding agents.
 ///
@@ -328,7 +328,6 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
         Command::Artifact {
             command: ArtifactCommand::Add { file, record, stem },
         } => {
-            let _lock = store.lock()?;
             artifact::add(&store, file, record.as_deref(), *stem, out)?;
         }
         Command::Artifact {
@@ -350,6 +349,8 @@ fn new_record(
 ) -> Result<(), Error> {
     // Held from the checks on the new record until the block lists it.
     let _lock = store.lock()?;
+    // A record that the block cannot list would start with an error about the block.
+    store::require_writable(&store.agents_path())?;
     let path = new::create(store, draft, skeleton, date::today()?)?;
     writeln!(out, "created {path}").map_err(Error::Output)?;
     // The record is listed at once, so that it does not start with an error about the
@@ -562,7 +563,17 @@ fn agent_hook(cli: &Cli, args: &CheckArgs, err: &mut dyn Write) -> Result<ExitCo
             if !report.fails(args.strict) {
                 return Ok(ExitCode::SUCCESS);
             }
-            (report.render(args.format), args.format == Format::Text)
+            // A git-annex that cannot be used is for the user to fix, and its finding
+            // says so. A line that tells the agent to fix the findings would say the
+            // opposite.
+            let for_the_agent = findings.iter().any(|finding| {
+                finding.check != check::ANNEX_VERSION
+                    && (args.strict || finding.severity == check::Severity::Error)
+            });
+            (
+                report.render(args.format),
+                args.format == Format::Text && for_the_agent,
+            )
         }
         Err(error) => (format!("epistem: {}\n", error.chain()), false),
     };

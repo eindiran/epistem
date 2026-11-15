@@ -13,7 +13,7 @@ use tempfile::TempDir;
 
 use crate::error::Error;
 use crate::git::{self, SYMLINK_MODE};
-use crate::store::{AGENTS_FILE, ARTIFACTS_DIR, STORE_DIR, Store};
+use crate::store::{self, AGENTS_FILE, ARTIFACTS_DIR, STORE_DIR, Store};
 
 /// The files at or under `paths` that a commit would hold.
 ///
@@ -42,6 +42,29 @@ fn staged_files(root: &std::path::Path, paths: &[&str]) -> Result<Vec<git::Track
         .collect())
 }
 
+/// Splits the staged files of the store into the paths to export and the Markdown files
+/// that cannot be exported because their names are not UTF-8. Artifacts are in neither.
+///
+/// A name that is not UTF-8 cannot be given back to git as text, and not every file
+/// system can hold it. The second list has such paths with the invalid bytes replaced,
+/// which is enough to report them.
+fn exportable(staged: &[git::Tracked]) -> (Vec<&str>, Vec<String>) {
+    let artifacts = format!("{STORE_DIR}/{ARTIFACTS_DIR}/");
+    let mut paths = Vec::new();
+    let mut misnamed = Vec::new();
+    for file in staged {
+        if file.path.starts_with(&artifacts) {
+            continue;
+        }
+        if file.utf8 {
+            paths.push(file.path.as_str());
+        } else if store::is_markdown(&file.path) {
+            misnamed.push(file.path.clone());
+        }
+    }
+    (paths, misnamed)
+}
+
 /// Files of a repository as they are in its index.
 #[derive(Debug)]
 pub(crate) struct Snapshot {
@@ -49,6 +72,7 @@ pub(crate) struct Snapshot {
     dir: TempDir,
     store: Store,
     repo_root: PathBuf,
+    misnamed: Vec<String>,
 }
 
 impl Snapshot {
@@ -62,25 +86,27 @@ impl Snapshot {
                 path: std::env::temp_dir(),
                 source,
             })?;
-        let snapshot = Self {
+        let staged = staged_files(repo.root(), &[STORE_DIR, AGENTS_FILE])?;
+        let (paths, misnamed) = exportable(&staged);
+        git::checkout_index(repo.root(), dir.path(), &paths)?;
+        Ok(Self {
             store: Store::at(dir.path().to_path_buf()),
             dir,
             repo_root: repo.root().to_path_buf(),
-        };
-        let artifacts = format!("{STORE_DIR}/{ARTIFACTS_DIR}/");
-        let staged = staged_files(repo.root(), &[STORE_DIR, AGENTS_FILE])?;
-        let paths: Vec<&str> = staged
-            .iter()
-            .map(|file| file.path.as_str())
-            .filter(|path| !path.starts_with(&artifacts))
-            .collect();
-        git::checkout_index(&snapshot.repo_root, snapshot.dir.path(), &paths)?;
-        Ok(snapshot)
+            misnamed,
+        })
     }
 
     /// A store rooted at the exported files.
     pub(crate) fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// The staged Markdown files of the store that were not exported because their
+    /// names are not UTF-8, as paths relative to the repository root with the invalid
+    /// bytes replaced.
+    pub(crate) fn misnamed(&self) -> &[String] {
+        &self.misnamed
     }
 
     /// Exports more staged files, such as those that `source` stems cite. `paths` are
@@ -93,7 +119,7 @@ impl Snapshot {
         // A path that names a directory lists the files below it, which are not wanted.
         let staged: Vec<_> = staged_files(&self.repo_root, paths)?
             .into_iter()
-            .filter(|file| paths.contains(&file.path.as_str()))
+            .filter(|file| file.utf8 && paths.contains(&file.path.as_str()))
             .collect();
         let found: Vec<&str> = staged.iter().map(|file| file.path.as_str()).collect();
         git::checkout_index(&self.repo_root, self.dir.path(), &found)?;
@@ -199,6 +225,32 @@ mod tests {
         ] {
             assert!(!exported(&snapshot, left_out), "{left_out}");
         }
+    }
+
+    #[test]
+    fn a_staged_name_that_is_not_utf8_is_listed_and_not_exported() {
+        let tracked = |path: &str, utf8: bool| git::Tracked {
+            mode: "100644".to_owned(),
+            stage: 0,
+            path: path.to_owned(),
+            utf8,
+        };
+        let staged = [
+            tracked("AGENTS.md", true),
+            tracked("epistem/good.md", true),
+            tracked("epistem/bad\u{fffd}.md", false),
+            tracked("epistem/sub/bad\u{fffd}.md", false),
+            // Not Markdown, so no check reads it, and not exported.
+            tracked("epistem/notes\u{fffd}.txt", false),
+            tracked("epistem/.artifacts/good/capture.bin", true),
+            tracked("epistem/.artifacts/good/bad\u{fffd}.md", false),
+        ];
+        let (paths, misnamed) = exportable(&staged);
+        assert_eq!(paths, ["AGENTS.md", "epistem/good.md"]);
+        assert_eq!(
+            misnamed,
+            ["epistem/bad\u{fffd}.md", "epistem/sub/bad\u{fffd}.md"]
+        );
     }
 
     #[test]

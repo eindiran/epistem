@@ -175,6 +175,18 @@ fn annex_at(store: &Store, source: &Path, place: &Place) -> Result<String, Error
     })
 }
 
+/// The text of the record `id`. Fails when it has no stem `number`.
+fn with_stem(store: &Store, id: &str, number: usize) -> Result<String, Error> {
+    let (text, parsed) = stem::load(store, id)?;
+    if number == 0 || number > parsed.record.stems.len() {
+        return Err(invalid(format!(
+            "{} has no stem {number}",
+            record_rel_path(id)
+        )));
+    }
+    Ok(text)
+}
+
 /// Annexes `file` as an artifact of `record` and prints the `artifact` and `key` lines
 /// for a stem. With `stem_number`, also writes them into that stem of the record.
 ///
@@ -211,17 +223,12 @@ pub(crate) fn add(
 
     // The record is read before anything is annexed, so that a stem that is not there
     // stops the command while nothing has changed.
-    let record_text = match stem_number {
-        Some(number) => {
-            let (text, parsed) = stem::load(store, &place.record_id)?;
-            if number == 0 || number > parsed.record.stems.len() {
-                return Err(invalid(format!("{record_path} has no stem {number}")));
-            }
-            Some(text)
-        }
-        None => None,
-    };
+    if let Some(number) = stem_number {
+        with_stem(store, &place.record_id, number)?;
+    }
 
+    // Not under the store's lock: git-annex can take minutes over a large file, and
+    // other commands must not wait for it. git and git-annex lock what they write.
     let key = annex_at(store, &source, &place)?;
     let Place {
         artifact, rel_path, ..
@@ -239,7 +246,11 @@ pub(crate) fn add(
     )
     .map_err(Error::Output)?;
 
-    if let (Some(number), Some(text)) = (stem_number, record_text) {
+    if let Some(number) = stem_number {
+        // The record is read again under the lock, since another command may have
+        // written it while the file was annexed.
+        let _lock = store.lock()?;
+        let text = with_stem(store, &place.record_id, number)?;
         let changes = [
             Change::stem_text(number, "artifact", artifact),
             Change::stem_text(number, "key", &key),

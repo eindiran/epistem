@@ -6,6 +6,8 @@
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::error::Error;
 use crate::git;
@@ -38,6 +40,73 @@ pub(crate) struct Lock {
 /// tree, so it is never committed and never shows as untracked.
 const LOCK_FILE: &str = "epistem.lock";
 
+/// Environment variable holding the number of seconds a command waits for the lock
+/// before it gives up.
+pub(crate) const LOCK_TIMEOUT_ENV: &str = "EPISTEM_LOCK_TIMEOUT";
+/// The wait when [`LOCK_TIMEOUT_ENV`] is not set. Every command holds the lock for well
+/// under a second, except `epistem init` while git-annex sets up a clone.
+const LOCK_TIMEOUT_SECS: u64 = 30;
+/// How long a command waits before it says what it is waiting for.
+const LOCK_NOTICE: Duration = Duration::from_secs(2);
+/// The pause between two attempts to take the lock.
+const LOCK_POLL: Duration = Duration::from_millis(50);
+
+/// The longest wait for the lock, from the value of [`LOCK_TIMEOUT_ENV`].
+fn lock_timeout(value: Option<&str>) -> Result<Duration, Error> {
+    let Some(text) = value else {
+        return Ok(Duration::from_secs(LOCK_TIMEOUT_SECS));
+    };
+    text.trim().parse().map(Duration::from_secs).map_err(|_| {
+        Error::Invalid(format!(
+            "`{LOCK_TIMEOUT_ENV}` is `{text}`, which is not a whole number of seconds"
+        ))
+    })
+}
+
+/// The start and the end of the name of the temporary file that [`replace_file`] writes
+/// beside its target.
+const TEMPORARY_PREFIX: &str = ".epistem-";
+const TEMPORARY_SUFFIX: &str = ".tmp";
+
+/// Whether `name` is the name of a temporary file of [`replace_file`]. One that outlives
+/// its command was left by a command that was killed between writing and renaming.
+pub(crate) fn is_temporary_name(name: &str) -> bool {
+    name.len() > TEMPORARY_PREFIX.len() + TEMPORARY_SUFFIX.len()
+        && name.starts_with(TEMPORARY_PREFIX)
+        && name.ends_with(TEMPORARY_SUFFIX)
+}
+
+/// The glob that matches the temporary files of [`replace_file`] in the directory
+/// `dir`, which is relative to the repository root and empty for the root itself.
+pub(crate) fn temporary_glob(dir: &str) -> String {
+    let separator = if dir.is_empty() { "" } else { "/" };
+    format!("{dir}{separator}{TEMPORARY_PREFIX}*{TEMPORARY_SUFFIX}")
+}
+
+/// Fails when the file at `path` exists and must not be written: this process may not
+/// open it for writing, or it has no write permission for anyone. The second case is
+/// tested apart because the first does not stop the superuser.
+pub(crate) fn require_writable(path: &Path) -> Result<(), Error> {
+    let write_error = |source| Error::Write {
+        path: path.to_path_buf(),
+        source,
+    };
+    let Ok(metadata) = fs::metadata(path) else {
+        return Ok(());
+    };
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(write_error)?;
+    if metadata.permissions().readonly() {
+        return Err(write_error(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the file is read-only",
+        )));
+    }
+    Ok(())
+}
+
 fn no_record(id: &str) -> Error {
     Error::Invalid(format!(
         "no record `{id}`: `epistem list` shows the records"
@@ -49,7 +118,12 @@ fn no_record(id: &str) -> Error {
 /// The new content goes to a temporary file beside the old one, which is then renamed
 /// over it, so another process never reads half a file and a failed write leaves the old
 /// content. The file keeps its permissions. A symbolic link is followed, so the file it
-/// names is replaced and the link stays.
+/// names is replaced and the link stays. A hard link is not: the other names of the file
+/// keep the old content.
+///
+/// Fails, and writes nothing, for a file that [`require_writable`] refuses. A rename
+/// needs write permission on the directory alone, so without that test a file that was
+/// made read-only would be replaced.
 pub(crate) fn replace_file(path: &Path, text: &str) -> Result<(), Error> {
     let write_error = |source| Error::Write {
         path: path.to_path_buf(),
@@ -59,10 +133,15 @@ pub(crate) fn replace_file(path: &Path, text: &str) -> Result<(), Error> {
     let Ok(metadata) = fs::metadata(&target) else {
         return fs::write(&target, text).map_err(write_error);
     };
+    require_writable(&target).map_err(|error| match error {
+        // Named as the caller named it, which may be through a symbolic link.
+        Error::Write { source, .. } => write_error(source),
+        other => other,
+    })?;
     let dir = target.parent().unwrap_or(Path::new("."));
     let mut temporary = tempfile::Builder::new()
-        .prefix(".epistem-")
-        .suffix(".tmp")
+        .prefix(TEMPORARY_PREFIX)
+        .suffix(TEMPORARY_SUFFIX)
         .tempfile_in(dir)
         .map_err(write_error)?;
     temporary.write_all(text.as_bytes()).map_err(write_error)?;
@@ -140,20 +219,49 @@ impl Store {
     /// once would each write back their own change and one would be lost. A command
     /// takes the lock once: taking it a second time from the same process would wait
     /// for itself.
+    ///
+    /// After [`LOCK_NOTICE`] the wait is announced on standard error, and after the
+    /// limit of [`LOCK_TIMEOUT_ENV`] it fails. A command that waited in silence with no
+    /// limit would look hung, and would hang whatever started it.
     pub(crate) fn lock(&self) -> Result<Lock, Error> {
         let path = git::git_path(&self.root, LOCK_FILE)?;
         let write_error = |source| Error::Write {
             path: path.clone(),
             source,
         };
+        let limit = lock_timeout(std::env::var(LOCK_TIMEOUT_ENV).ok().as_deref())?;
         let file = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(&path)
             .map_err(write_error)?;
-        file.lock().map_err(write_error)?;
-        Ok(Lock { _file: file })
+        let shown = path.strip_prefix(&self.root).unwrap_or(&path).display();
+        let started = Instant::now();
+        let mut announced = false;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Lock { _file: file }),
+                Err(fs::TryLockError::WouldBlock) => {}
+                Err(fs::TryLockError::Error(source)) => return Err(write_error(source)),
+            }
+            let waited = started.elapsed();
+            if waited >= limit {
+                return Err(Error::Invalid(format!(
+                    "the lock {shown} was still held after {} seconds: if no other epistem command is running, run the command again",
+                    limit.as_secs()
+                )));
+            }
+            if !announced && waited >= LOCK_NOTICE {
+                // Printed here and not returned, since it has to show while the command
+                // still waits.
+                eprintln!(
+                    "epistem: waiting for another epistem command to finish: it holds the lock {shown}"
+                );
+                announced = true;
+            }
+            thread::sleep(LOCK_POLL);
+        }
     }
 
     /// Every record file in the store, sorted by record id. A store directory that does
@@ -169,6 +277,28 @@ impl Store {
         // `a-b.md`, since `.` is after `-` in ASCII.
         paths.sort_by(|a, b| a.file_stem().cmp(&b.file_stem()));
         paths.iter().map(|path| RecordFile::read(path)).collect()
+    }
+
+    /// Temporary files of [`replace_file`] that are still beside `AGENTS.md` or beside
+    /// the records, as sorted paths relative to the repository root.
+    pub(crate) fn temporary_files(&self) -> Result<Vec<String>, Error> {
+        let mut found = Vec::new();
+        let places = [
+            (self.root.clone(), String::new()),
+            (self.dir(), format!("{STORE_DIR}/")),
+        ];
+        for (dir, prefix) in places {
+            for entry in entries(&dir)? {
+                let name = entry.file_name();
+                if let Some(name) = name.to_str()
+                    && is_temporary_name(name)
+                {
+                    found.push(format!("{prefix}{name}"));
+                }
+            }
+        }
+        found.sort();
+        Ok(found)
     }
 
     /// Markdown files in a subdirectory of the store, as sorted paths relative to the
@@ -229,6 +359,24 @@ pub(crate) fn record_rel_path(file_id: &str) -> String {
     format!("{STORE_DIR}/{file_id}.{RECORD_EXTENSION}")
 }
 
+/// The id of the record file at `path`, which is relative to the repository root: the
+/// file name without its extension, for a file directly in the store directory that has
+/// the record extension. `None` for any other path.
+pub(crate) fn record_id(path: &str) -> Option<&str> {
+    let name = path.strip_prefix(STORE_DIR)?.strip_prefix('/')?;
+    let id = name.strip_suffix(RECORD_EXTENSION)?.strip_suffix('.')?;
+    (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
+/// Whether `path`, which is relative to the repository root, has the record extension.
+pub(crate) fn is_markdown(path: &str) -> bool {
+    has_record_extension(Path::new(path))
+}
+
+/// Why a file whose name is not UTF-8 is not read as a record. Its id could not be
+/// written in a `record` stem or in the index.
+pub(crate) const NAME_NOT_UTF8: &str = "the file name is not valid UTF-8: rename the file";
+
 /// `path` without the record extension. Sorted by this key, record paths come in record
 /// id order, which is the order [`Store::load`] returns records in.
 pub(crate) fn id_order(path: &str) -> &str {
@@ -253,14 +401,26 @@ pub(crate) struct RecordFile {
 
 impl RecordFile {
     fn read(path: &Path) -> Result<Self, Error> {
+        let stem = path.file_stem().unwrap_or_default();
+        let Some(file_id) = stem.to_str() else {
+            return Ok(Self::misnamed(stem.to_string_lossy().into_owned()));
+        };
         let bytes = fs::read(path).map_err(|source| Error::Read {
             path: path.to_path_buf(),
             source,
         })?;
-        let file_id = path
-            .file_stem()
-            .map_or_default(|stem| stem.to_string_lossy().into_owned());
-        Ok(Self::from_bytes(file_id, &bytes))
+        Ok(Self::from_bytes(file_id.to_owned(), &bytes))
+    }
+
+    /// A record file whose name is not UTF-8. It is reported by its name and its content
+    /// is not read. `file_id` is the name with the invalid bytes replaced.
+    pub(crate) fn misnamed(file_id: String) -> Self {
+        Self {
+            file_id,
+            text: String::new(),
+            size_bytes: 0,
+            parsed: Err(NAME_NOT_UTF8.to_owned()),
+        }
     }
 
     pub(crate) fn from_bytes(file_id: String, bytes: &[u8]) -> Self {
@@ -398,6 +558,102 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names.len(), 2, "{names:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_must_not_be_written_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("r.md");
+        // A file that is not there may be created.
+        require_writable(&file).unwrap();
+        fs::write(&file, "kept\n").unwrap();
+        require_writable(&file).unwrap();
+
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+        let link = temp.path().join("link.md");
+        std::os::unix::fs::symlink("r.md", &link).unwrap();
+        for path in [&file, &link] {
+            let refused = replace_file(path, "replaced\n").unwrap_err();
+            assert_eq!(
+                refused.to_string(),
+                format!("cannot write {}", path.display())
+            );
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "kept\n");
+        let names: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "no temporary file is left: {names:?}");
+    }
+
+    #[test]
+    fn the_lock_wait_is_a_whole_number_of_seconds() {
+        assert_eq!(lock_timeout(None).unwrap(), Duration::from_secs(30));
+        assert_eq!(lock_timeout(Some("3")).unwrap(), Duration::from_secs(3));
+        assert_eq!(lock_timeout(Some("0")).unwrap(), Duration::ZERO);
+        for not_seconds in ["", "soon", "1.5", "-1"] {
+            assert_eq!(
+                lock_timeout(Some(not_seconds)).unwrap_err().to_string(),
+                format!(
+                    "`EPISTEM_LOCK_TIMEOUT` is `{not_seconds}`, which is not a whole number of seconds"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn temporary_files_are_known_by_their_names() {
+        for temporary in [".epistem-abc123.tmp", ".epistem-x.tmp"] {
+            assert!(is_temporary_name(temporary), "{temporary}");
+        }
+        for other in [
+            ".epistem-.tmp",
+            "epistem-abc.tmp",
+            ".epistem-abc.md",
+            "r.md",
+        ] {
+            assert!(!is_temporary_name(other), "{other}");
+        }
+        assert_eq!(temporary_glob(""), ".epistem-*.tmp");
+        assert_eq!(temporary_glob("epistem"), "epistem/.epistem-*.tmp");
+    }
+
+    #[test]
+    fn only_a_file_directly_in_the_store_has_a_record_id() {
+        assert_eq!(record_id("epistem/batch-limit.md"), Some("batch-limit"));
+        for not_a_record in [
+            "epistem/sub/hidden.md",
+            "epistem/notes.txt",
+            "epistem/.md",
+            "docs/batch-limit.md",
+            "epistemology/r.md",
+            "AGENTS.md",
+        ] {
+            assert_eq!(record_id(not_a_record), None, "{not_a_record}");
+        }
+        assert!(is_markdown("epistem/sub/hidden.md"));
+        assert!(!is_markdown("epistem/sub/notes.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_name_is_not_utf8_is_kept_with_a_reason_and_is_not_read() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        // The file does not exist, and macOS could not create it: the name alone decides.
+        let path = Path::new("/repo/epistem").join(OsStr::from_bytes(b"bad\xff.md"));
+        let file = RecordFile::read(&path).unwrap();
+        assert_eq!(file.file_id, "bad\u{fffd}");
+        assert_eq!(
+            file.parsed,
+            Err("the file name is not valid UTF-8: rename the file".to_owned())
+        );
+        assert_eq!(file.rel_path(), "epistem/bad\u{fffd}.md");
     }
 
     #[test]

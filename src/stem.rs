@@ -18,6 +18,7 @@ use crate::error::Error;
 use crate::git;
 use crate::provenance::{DEFAULT_EXPIRY_DAYS, FieldKind, Provenance, field_kind};
 use crate::record::{self, Parsed, Record, Stem, Value};
+use crate::spelling;
 use crate::state;
 use crate::store::{RecordFile, Store, record_rel_path};
 
@@ -541,6 +542,11 @@ fn recheck_source(
     let path = stem
         .text("path")
         .ok_or_else(|| invalid(format!("{label} has no valid `path`")))?;
+    // Under another letter case the file opens on one file system and not on another,
+    // so it is not read under the cited name.
+    if let Some(reason) = spelling::misspelled(store.root(), path) {
+        return Err(invalid(format!("{label}: {reason}")));
+    }
     let digest = || Ok::<_, Error>(state::sha256_hex(&read_cited(store, path)?));
     let only_digest = state::holds_only_a_digest(stem);
     let mut fields = Vec::new();

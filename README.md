@@ -17,6 +17,13 @@ Version 0.1. The design, the reason for each choice, and the record format are i
 | git-annex | 10.20261026 or newer | `init`, `artifact add`, `artifact get`, and `check` in a store that has artifacts |
 | Rust | 1.100.0, pinned in `rust-toolchain.toml` | building |
 
+The git-annex minimum is fixed, and a Linux distribution's package can be older.
+Ubuntu 26.10's apt package is 10.20251029, which is too old for `init`, for
+`artifact add` and `artifact get`, and for `check` in a store that has artifacts. Debian
+testing and unstable had exactly 10.20261026 on 2026-11-14. An older git-annex stops
+only the commands in the table, as a missing one does, so a store without artifacts
+works with it. In a store with artifacts, `check` reports it as `annex-version`.
+
 ## Install
 
 ```bash
@@ -190,6 +197,14 @@ The name in brackets identifies the check.
   errors (`stem-field`), and `stem add` refuses them. A file that is not tracked yet is
   accepted: stage it with the record, or `check --staged` reports that it is not in the
   index.
+- A `source` stem cites a file in the letter case of its name. `docs/notes.txt` for a
+  file named `docs/Notes.txt` opens on macOS and not on Linux, so it is an error
+  (`stem-field`) on both, and `stem add` and `stem refresh` refuse it. The message
+  gives the real name.
+- A file named `.epistem-*.tmp` beside `AGENTS.md` or in `epistem/` was left by a
+  command that was stopped while it wrote. It is a warning (`temporary-file`), and an
+  error once it is staged. Delete it.
+- A record file whose name is not valid UTF-8 is an error (`record-format`).
 - A command that writes a record refuses, with exit code 2 and nothing written, when
   the result would be an error in `epistem check`: an empty required field, a quote that
   is not in its file, a premise that does not exist, a secret, a record or a store over
@@ -209,6 +224,10 @@ The name in brackets identifies the check.
   (`confidence-outdated`): the evidence would be newer than the judgment of it.
 - `epistem check` reads the work tree. In a commit hook use `--staged`, which reads what
   the commit records.
+- When `check --staged` reports the block (`index-block`) because a record or
+  `AGENTS.md` was staged without the other, it names the file to `git add`.
+  `epistem index` would write nothing there, since the block in the work tree is
+  current.
 - A URL with a password is reported as a secret unless the password part is a
   placeholder: `PASSWORD`, `<password>`, `$NAME`, `${NAME}`, `xxxx`, or `****`.
 
@@ -235,6 +254,10 @@ guess from a second record does not make either one supported.
   added before a stem names it. `--stem <n>` writes the citation in the same step.
 - An artifact that was unlocked with `git annex unlock` is an error until it is locked
   again with `git annex lock <path>`.
+- On Linux, epistem runs git-annex with `LC_ALL=C.UTF-8`. Under a locale that is not
+  UTF-8, git-annex adds nothing for a file whose name is not ASCII and still exits with
+  success. `artifact add` fails with `git-annex reported no file and annexed nothing`
+  if that happens for any other reason.
 - Remotes are managed with git-annex directly. For a remote whose address is private:
 
   ```bash
@@ -295,9 +318,15 @@ make check
 - `EPISTEM_TODAY=YYYY-MM-DD` overrides today's date, which decides stem expiry.
 - Commands that change a record or the `AGENTS.md` block hold one lock for the whole
   store while they read, change, and write, so two of them at once do not lose each
-  other's change. The lock file is `epistem.lock` in the git directory. A file is
-  replaced by writing a temporary file beside it and renaming it, and it keeps its line
-  endings, Windows ones included.
+  other's change. The lock file is `epistem.lock` in the git directory. A command that
+  waits for the lock says so on standard error after 2 seconds, and exits with 2 after
+  30 seconds, or after the number of seconds in `EPISTEM_LOCK_TIMEOUT`.
+  `artifact add` takes the lock only to write a stem, after git-annex has finished.
+- A file is replaced by writing a temporary file beside it and renaming it, and it keeps
+  its line endings, Windows ones included. A file without write permission is not
+  replaced: the command fails with `cannot write <path>`, and `epistem new` fails
+  before it creates a record when `AGENTS.md` is such a file. The rename breaks a hard
+  link, so another name of the same file keeps the old content.
 - The wording of the `AGENTS.md` block is in `src/agents_block.md` and nowhere else.
 - The budget limits are constants in `src/budget.rs`.
 
@@ -312,6 +341,7 @@ make check
 | `report` | The check's text and JSON output, and when a run fails |
 | `hook` | The git pre-commit hook |
 | `state` | Computed state and stem staleness |
+| `spelling` | The name on disk of a cited path that is written in another letter case |
 | `index` | The `AGENTS.md` block |
 | `annex`, `git` | Wrappers around the two programs |
 | `init`, `new`, `show`, `artifact` | The remaining commands |

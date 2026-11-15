@@ -53,9 +53,31 @@ pub(crate) enum Availability {
     Missing(String),
 }
 
+/// The environment variables that every git-annex process is given on the operating
+/// system `os`, a value of [`std::env::consts::OS`].
+///
+/// On Linux, git-annex decodes file names by the locale. Under a locale that is not
+/// UTF-8, such as `C`, it cannot decode a name that is not ASCII: `git annex add` then
+/// adds nothing and still exits with success. `C.UTF-8` is part of glibc from 2.35 and
+/// of the distributions' builds before that, so it does not depend on which locales the
+/// machine has generated. macOS is not affected and is left alone.
+fn child_environment(os: &str) -> &'static [(&'static str, &'static str)] {
+    if os == "linux" {
+        &[("LC_ALL", "C.UTF-8")]
+    } else {
+        &[]
+    }
+}
+
+/// Runs `git` with the git-annex command in `args`. Fails only when git cannot be
+/// started.
+fn run(root: &Path, args: &[&str]) -> Result<git::Output, Error> {
+    git::run_with(root, args, child_environment(std::env::consts::OS))
+}
+
 /// Finds out whether git-annex is installed and new enough.
 pub(crate) fn probe(root: &Path) -> Result<Availability, Error> {
-    let output = git::run(root, &["annex", "version", "--raw"])?;
+    let output = run(root, &["annex", "version", "--raw"])?;
     if !output.success {
         let reason = output
             .stderr
@@ -103,7 +125,7 @@ fn first_line(stderr: &str) -> String {
 /// Runs a git-annex command and returns its standard output. Fails when the command
 /// exits with a failure.
 fn run_ok(root: &Path, args: &[&str]) -> Result<String, Error> {
-    let output = git::run(root, args)?;
+    let output = run(root, args)?;
     if output.success {
         Ok(output.stdout)
     } else {
@@ -194,7 +216,7 @@ fn parse_lines(command: &str, stdout: &str) -> Result<Vec<Line>, Error> {
 /// which means the command could not run at all.
 fn run_json(root: &Path, args: &[&str]) -> Result<Vec<Line>, Error> {
     let command = git::describe(args);
-    let output = git::run(root, args)?;
+    let output = run(root, args)?;
     let lines = parse_lines(&command, &output.stdout)?;
     if lines.is_empty() && !output.success {
         return Err(Error::Command {
@@ -233,15 +255,23 @@ pub(crate) fn add(root: &Path, path: &str) -> Result<String, Error> {
     }
     match lines.into_iter().find_map(|line| line.key) {
         Some(key) => Ok(key),
-        // git-annex prints nothing for a file that is already annexed and unchanged.
-        None => lookup_key(root, path),
+        // git-annex prints nothing for a file that is already annexed and unchanged. It
+        // also prints nothing, and exits with success, for a file that it left alone,
+        // as it does with a name it cannot decode. Then the file has no key.
+        None => lookup_key(root, path).map_err(|error| match error {
+            Error::Command { .. } => Error::Command {
+                command: git::describe(&args),
+                detail: format!("git-annex reported no file and annexed nothing for {path}"),
+            },
+            other => other,
+        }),
     }
 }
 
 /// The key of the annexed file at `path`. Fails when the file is not annexed.
 pub(crate) fn lookup_key(root: &Path, path: &str) -> Result<String, Error> {
     let args = ["annex", "lookupkey", "--", path];
-    let output = git::run(root, &args)?;
+    let output = run(root, &args)?;
     let key = output.stdout.trim();
     if output.success && !key.is_empty() {
         Ok(key.to_owned())
@@ -316,6 +346,13 @@ fn located(lines: Vec<Line>) -> Vec<Located> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_annex_gets_a_utf8_locale_on_linux_and_its_own_environment_elsewhere() {
+        assert_eq!(child_environment("linux"), [("LC_ALL", "C.UTF-8")]);
+        assert_eq!(child_environment("macos"), []);
+        assert_eq!(child_environment("windows"), []);
+    }
 
     #[test]
     fn versions_compare_by_major_then_date() {

@@ -17,18 +17,38 @@ pub(crate) fn describe(args: &[&str]) -> String {
     format!("git {}", args.join(" "))
 }
 
-/// Runs `git` with `args` in `dir`. Fails only when git cannot be started.
-pub(crate) fn run(dir: &Path, args: &[&str]) -> Result<Output, Error> {
-    let output = Command::new("git")
+/// Runs `git` with `args` in `dir` and the environment variables `variables` added.
+fn output(
+    dir: &Path,
+    args: &[&str],
+    variables: &[(&str, &str)],
+) -> Result<std::process::Output, Error> {
+    Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
+        .envs(variables.iter().copied())
         .stdin(Stdio::null())
         .output()
         .map_err(|source| Error::Spawn {
             program: "git".to_owned(),
             source,
-        })?;
+        })
+}
+
+/// Runs `git` with `args` in `dir`. Fails only when git cannot be started.
+pub(crate) fn run(dir: &Path, args: &[&str]) -> Result<Output, Error> {
+    run_with(dir, args, &[])
+}
+
+/// Runs `git` with `args` in `dir` and the environment variables `variables` added.
+/// Fails only when git cannot be started.
+pub(crate) fn run_with(
+    dir: &Path,
+    args: &[&str],
+    variables: &[(&str, &str)],
+) -> Result<Output, Error> {
+    let output = output(dir, args, variables)?;
     Ok(Output {
         success: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -52,13 +72,24 @@ pub(crate) fn run_ok(dir: &Path, args: &[&str]) -> Result<String, Error> {
 
 /// The root of the work tree that contains `dir`.
 pub(crate) fn toplevel(dir: &Path) -> Result<PathBuf, Error> {
-    let output = run(dir, &["rev-parse", "--show-toplevel"])?;
+    let args = ["rev-parse", "--show-toplevel"];
+    // git's messages in English, whatever the user's locale, so that the one for a
+    // directory that is in no repository can be told from the others.
+    let output = run_with(dir, &args, &[("LC_ALL", "C")])?;
     let root = output.stdout.trim_end_matches(['\r', '\n']);
     if output.success && !root.is_empty() {
-        Ok(PathBuf::from(root))
-    } else {
-        Err(Error::NotARepository(dir.to_path_buf()))
+        return Ok(PathBuf::from(root));
     }
+    let outside = ["not a git repository", "must be run in a work tree"];
+    if outside.iter().any(|said| output.stderr.contains(said)) {
+        return Err(Error::NotARepository(dir.to_path_buf()));
+    }
+    // git found a repository and will not use it, as for one that another user owns.
+    // Its own message says why and what to do about it.
+    Err(Error::Command {
+        command: describe(&args),
+        detail: output.stderr.trim().to_owned(),
+    })
 }
 
 /// The value of a git configuration key, or `None` when it is unset.
@@ -75,8 +106,11 @@ pub(crate) struct Tracked {
     /// 0 for a file that is staged. During a merge that is not resolved, a path has
     /// entries with stages 1 to 3 and none with 0.
     pub(crate) stage: u8,
-    /// The path relative to the repository root.
+    /// The path relative to the repository root. Bytes that are not UTF-8 are replaced.
     pub(crate) path: String,
+    /// Whether the path is UTF-8. One that is not cannot be given back to git from
+    /// `path`, and no record or artifact can have such a name.
+    pub(crate) utf8: bool,
 }
 
 /// The mode git gives a symbolic link, which is what a locked annexed file is.
@@ -87,7 +121,27 @@ pub(crate) const SYMLINK_MODE: &str = "120000";
 pub(crate) fn tracked(root: &Path, paths: &[&str]) -> Result<Vec<Tracked>, Error> {
     let mut args = vec!["--literal-pathspecs", "ls-files", "--stage", "-z", "--"];
     args.extend(paths);
-    Ok(parse_tracked(&run_ok(root, &args)?))
+    let output = output(root, &args, &[])?;
+    if output.status.success() {
+        Ok(parse_tracked(&output.stdout))
+    } else {
+        Err(Error::Command {
+            command: describe(&args),
+            detail: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        })
+    }
+}
+
+/// The paths in the index that match one of the glob patterns `patterns`, which are
+/// relative to the repository root.
+pub(crate) fn tracked_matching(root: &Path, patterns: &[&str]) -> Result<Vec<String>, Error> {
+    let specs: Vec<String> = patterns
+        .iter()
+        .map(|pattern| format!(":(top,glob){pattern}"))
+        .collect();
+    let mut args = vec!["ls-files", "-z", "--"];
+    args.extend(specs.iter().map(String::as_str));
+    Ok(nul_separated(&run_ok(root, &args)?))
 }
 
 /// Most files named on one `git checkout-index` command line, to stay far below the
@@ -118,18 +172,23 @@ pub(crate) fn git_path(root: &Path, name: &str) -> Result<PathBuf, Error> {
 
 /// Parses `git ls-files --stage -z`: `<mode> <object> <stage>\t<path>` entries separated
 /// by NUL.
-fn parse_tracked(stdout: &str) -> Vec<Tracked> {
+fn parse_tracked(stdout: &[u8]) -> Vec<Tracked> {
     stdout
-        .split('\0')
+        .split(|byte| *byte == 0)
         .filter_map(|entry| {
-            let (info, path) = entry.split_once('\t')?;
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            // The mode, the object name, and the stage are ASCII. The path is whatever
+            // bytes the file name has.
+            let info = std::str::from_utf8(&entry[..tab]).ok()?;
+            let path = &entry[tab + 1..];
             let mut info = info.split(' ');
             let mode = info.next()?;
             let stage = info.nth(1)?.parse().ok()?;
             Some(Tracked {
                 mode: mode.to_owned(),
                 stage,
-                path: path.to_owned(),
+                path: String::from_utf8_lossy(path).into_owned(),
+                utf8: std::str::from_utf8(path).is_ok(),
             })
         })
         .collect()
@@ -208,21 +267,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_modes_and_paths_from_ls_files() {
-        let stdout = "120000 af99bbdc492df87b5505b46880cde4d705414bfd 0\tepistem/.artifacts/r/a.bin\0\
-                      100644 b9bca019c83a65e6d717d0b6da86215f45dde1b3 2\tepistem/.artifacts/r/with tab\tname\0";
+    fn reads_modes_stages_and_paths_from_ls_files() {
+        let stdout = b"120000 af99bbdc492df87b5505b46880cde4d705414bfd 0\tepistem/.artifacts/r/a.bin\0\
+                      100644 b9bca019c83a65e6d717d0b6da86215f45dde1b3 2\tepistem/.artifacts/r/with tab\tname\0\
+                      100644 b9bca019c83a65e6d717d0b6da86215f45dde1b3 0\tepistem/bad\xff.md\0";
         assert_eq!(
             parse_tracked(stdout),
             [
                 Tracked {
                     mode: "120000".to_owned(),
                     stage: 0,
-                    path: "epistem/.artifacts/r/a.bin".to_owned()
+                    path: "epistem/.artifacts/r/a.bin".to_owned(),
+                    utf8: true,
                 },
                 Tracked {
                     mode: "100644".to_owned(),
                     stage: 2,
-                    path: "epistem/.artifacts/r/with tab\tname".to_owned()
+                    path: "epistem/.artifacts/r/with tab\tname".to_owned(),
+                    utf8: true,
+                },
+                // A name that is not UTF-8 is kept, marked, with the byte replaced.
+                Tracked {
+                    mode: "100644".to_owned(),
+                    stage: 0,
+                    path: "epistem/bad\u{fffd}.md".to_owned(),
+                    utf8: false,
                 },
             ]
         );

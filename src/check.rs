@@ -21,9 +21,12 @@ use crate::index;
 use crate::provenance::Provenance;
 use crate::record::{self, Scope, Stem};
 use crate::secrets;
+use crate::spelling;
 use crate::staged::Snapshot;
 use crate::state;
-use crate::store::{AGENTS_FILE, ARTIFACTS_DIR, RecordFile, STORE_DIR, Store, id_order};
+use crate::store::{
+    self, AGENTS_FILE, ARTIFACTS_DIR, RecordFile, STORE_DIR, Store, id_order, record_rel_path,
+};
 
 /// Whether a finding fails the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -104,6 +107,7 @@ pub(crate) const ARTIFACT_COPIES: &str = "artifact-copies";
 pub(crate) const CONFIDENCE_UNCHANGED: &str = "confidence-unchanged";
 pub(crate) const CONFIDENCE_OUTDATED: &str = "confidence-outdated";
 pub(crate) const ARTIFACT_UNCITED: &str = "artifact-uncited";
+pub(crate) const TEMPORARY_FILE: &str = "temporary-file";
 
 /// The revision that stems are compared against when `--base` is not given.
 const DEFAULT_BASE: &str = "HEAD";
@@ -155,8 +159,10 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
             Outcome::NoStore
         });
     }
-    let files = content.load()?;
+    let mut files = content.load()?;
+    let mut findings = Vec::new();
     if let Some(snapshot) = &snapshot {
+        findings.extend(misnamed(snapshot, &mut files));
         let cited: Vec<&str> = stems(&files)
             .filter(|(_, _, stem)| stem.provenance == Some(Provenance::Source))
             .filter_map(|(_, _, stem)| stem.text("path"))
@@ -171,14 +177,35 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     };
     let artifacts_dir = format!("{STORE_DIR}/{ARTIFACTS_DIR}");
     let tracked = git::tracked(repo.root(), &[&artifacts_dir])?;
-    let mut findings = content_findings(&reading, &files, today)?;
+    findings.extend(content_findings(&reading, &files, today)?);
     findings.extend(misplaced(content)?);
-    findings.extend(index_block(&files, &agents));
+    findings.extend(if staged {
+        staged_index_block(&files, &agents, repo)?
+    } else {
+        index_block(&files, &agents)
+    });
+    findings.extend(temporary_files(repo, staged)?);
     findings.extend(artifacts(repo.root(), &tracked, &files)?);
     findings.extend(confidence(repo.root(), &files, base, staged)?);
     // Stable, so one record's findings stay in the order the checks ran.
     findings.sort_by(|a, b| id_order(&a.location).cmp(id_order(&b.location)));
     Ok(Outcome::Findings(findings))
+}
+
+/// Adds the staged record files that the snapshot could not export, because their names
+/// are not UTF-8, to `files`, where the format check reports them as it does for such a
+/// file in the work tree. Returns the findings for those in a subdirectory, which are
+/// not records.
+fn misnamed(snapshot: &Snapshot, files: &mut Vec<RecordFile>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for path in snapshot.misnamed() {
+        match store::record_id(path) {
+            Some(id) => files.push(RecordFile::misnamed(id.to_owned())),
+            None => findings.push(misplaced_file(path.clone())),
+        }
+    }
+    files.sort_by(|a, b| a.file_id.cmp(&b.file_id));
+    findings
 }
 
 /// Where the checks of the records read the files that stems cite.
@@ -251,10 +278,11 @@ pub(crate) fn refusal(what: &str, findings: &[Finding]) -> Error {
     Error::Invalid(format!("{what}:\n{}", lines.join("\n")))
 }
 
-/// Why no commit can hold the file at `path`, which is relative to the repository root:
-/// it is inside the git directory, or git ignores it, or a symbolic link on the way to
-/// it leaves the repository. `None` for a file that can be committed, and for one that
-/// does not exist.
+/// Why no commit can hold the file at `path`, which is relative to the repository root,
+/// under that name: it is inside the git directory, or git ignores it, or a symbolic
+/// link on the way to it leaves the repository, or the file's name differs from `path`
+/// in letter case. `None` for a file that can be committed, and for one that does not
+/// exist.
 pub(crate) fn uncommittable_reason(root: &Path, path: &str) -> Result<Option<String>, Error> {
     if Path::new(path)
         .components()
@@ -271,6 +299,11 @@ pub(crate) fn uncommittable_reason(root: &Path, path: &str) -> Result<Option<Str
         return Ok(Some(format!(
             "`{path}` leads outside the repository through a symbolic link"
         )));
+    }
+    // git holds the file under its real name, and a file system that tells letter cases
+    // apart does not open it under another.
+    if let Some(reason) = spelling::misspelled(root, path) {
+        return Ok(Some(reason));
     }
     if git::is_ignored(root, path)? {
         return Ok(Some(format!(
@@ -349,6 +382,14 @@ fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
             continue;
         }
         let label = stem.label(number - 1);
+        // Reported with the real name by `uncommittable`. Whether the file opens under
+        // the cited name depends on the file system, so its content is not compared.
+        if stem
+            .text("path")
+            .is_some_and(|path| spelling::misspelled(reading.repo, path).is_some())
+        {
+            continue;
+        }
         // A file that is in the work tree and was not staged is missing from the
         // commit. Quoting it again would change nothing: it has to be added.
         if let Some(path) = stem.text("path")
@@ -417,17 +458,44 @@ fn expiry(files: &[RecordFile], today: Date) -> Vec<Finding> {
 /// Markdown files in a subdirectory of the store. They look like records and are not
 /// loaded, linted, or indexed.
 fn misplaced(store: &Store) -> Result<Vec<Finding>, Error> {
-    Ok(store
-        .misplaced()?
+    Ok(store.misplaced()?.into_iter().map(misplaced_file).collect())
+}
+
+fn misplaced_file(path: String) -> Finding {
+    Finding::error(
+        RECORD_LOCATION,
+        path,
+        format!("records must be directly in `{STORE_DIR}/`: move the file there or delete it"),
+    )
+}
+
+/// Temporary files that a command left beside a record or beside `AGENTS.md` when it was
+/// stopped between writing the file and renaming it. In the work tree one is a warning,
+/// since a command that is running now has one for a moment. Staged, it would be part of
+/// the commit.
+fn temporary_files(repo: &Store, staged: bool) -> Result<Vec<Finding>, Error> {
+    if !staged {
+        return Ok(repo
+            .temporary_files()?
+            .into_iter()
+            .map(|path| {
+                Finding::warning(
+                    TEMPORARY_FILE,
+                    path,
+                    "a temporary file that an epistem command left behind: delete it".to_owned(),
+                )
+            })
+            .collect());
+    }
+    let globs = [store::temporary_glob(""), store::temporary_glob(STORE_DIR)];
+    let globs: Vec<&str> = globs.iter().map(String::as_str).collect();
+    Ok(git::tracked_matching(repo.root(), &globs)?
         .into_iter()
         .map(|path| {
-            Finding::error(
-                RECORD_LOCATION,
-                path,
-                format!(
-                    "records must be directly in `{STORE_DIR}/`: move the file there or delete it"
-                ),
-            )
+            let message = format!(
+                "a temporary file that an epistem command left behind is staged: take it out with `git rm --cached {path}` and delete it"
+            );
+            Finding::error(TEMPORARY_FILE, path, message)
         })
         .collect())
 }
@@ -572,6 +640,57 @@ fn index_block(files: &[RecordFile], agents: &str) -> Vec<Finding> {
     vec![Finding::error(INDEX_BLOCK, AGENTS_FILE, message)]
 }
 
+/// [`index_block`] for a staged run, where `files` and `agents` are from the index and
+/// `repo` is the work tree.
+///
+/// The staged block and the staged records can differ because one was staged without
+/// the other. `epistem index` would then write the block that the work tree already has,
+/// so the finding names the file to stage.
+fn staged_index_block(
+    files: &[RecordFile],
+    agents: &str,
+    repo: &Store,
+) -> Result<Vec<Finding>, Error> {
+    let found = index_block(files, agents);
+    let (false, Ok(lines), Ok(staged_block)) = (
+        found.is_empty(),
+        index::lines(files),
+        index::current(agents),
+    ) else {
+        return Ok(found);
+    };
+    let staged: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
+    let not_staged: Vec<Finding> = staged_block
+        .map_or_default(index::listed)
+        .into_iter()
+        // A record added with `git add --intent-to-add` is one of these: the index
+        // names it and holds none of it.
+        .filter(|id| !staged.contains(id) && repo.has_record(id))
+        .map(|id| {
+            let path = record_rel_path(id);
+            let message = format!(
+                "the staged block lists `{id}`, and `{path}` is not staged: run `git add {path}`"
+            );
+            Finding::error(INDEX_BLOCK, AGENTS_FILE, message)
+        })
+        .collect();
+    if !not_staged.is_empty() {
+        return Ok(not_staged);
+    }
+    if index::is_current(&index::read_agents(repo)?, &index::render(&lines)) != Ok(true) {
+        return Ok(found);
+    }
+    let message = match staged_block {
+        Some(_) => format!(
+            "the staged block does not match the staged records, and the block in the work tree does: run `git add {AGENTS_FILE}`"
+        ),
+        None => format!(
+            "the index has no epistem block in `{AGENTS_FILE}`, and the block in the work tree matches the staged records: run `git add {AGENTS_FILE}`"
+        ),
+    };
+    Ok(vec![Finding::error(INDEX_BLOCK, AGENTS_FILE, message)])
+}
+
 /// A stem's citation of an artifact.
 struct Citation<'a> {
     file: &'a RecordFile,
@@ -604,26 +723,27 @@ fn artifacts(
 ) -> Result<Vec<Finding>, Error> {
     let artifacts_dir = format!("{STORE_DIR}/{ARTIFACTS_DIR}");
     let cited = citations(files);
-    match annex::probe(root)? {
-        Availability::Usable => {}
-        // An old git-annex is not run on the repository, so the artifact checks are
-        // skipped along with it.
-        Availability::TooOld(found) => {
-            let message = format!(
-                "git-annex {found} is older than the minimum {}: upgrade it",
-                annex::MIN_VERSION
-            );
-            return Ok(vec![Finding::error(ANNEX_VERSION, STORE_DIR, message)]);
-        }
-        // A store without artifacts can be checked without git-annex.
-        Availability::Missing(_) if tracked.is_empty() && cited.is_empty() => {
-            return Ok(Vec::new());
-        }
-        Availability::Missing(reason) => {
-            let message =
-                format!("git-annex is not available, so artifacts cannot be checked: {reason}");
-            return Ok(vec![Finding::error(ANNEX_VERSION, STORE_DIR, message)]);
-        }
+    // A store without artifacts is checked without git-annex, whichever version is
+    // installed. A distribution's package can be older than the minimum, and that must
+    // not fail the check of a store that never uses it.
+    if tracked.is_empty() && cited.is_empty() {
+        return Ok(Vec::new());
+    }
+    // An old git-annex is not run on the repository, so the artifact checks are skipped
+    // along with it. The reader may be an agent in a hook, which should report this and
+    // leave the machine's packages alone.
+    let unusable = match annex::probe(root)? {
+        Availability::Usable => None,
+        Availability::TooOld(found) => Some(format!(
+            "git-annex {found} is older than the minimum {}, so the artifacts cannot be checked. Upgrading it {NOT_FOR_AN_AGENT}",
+            annex::MIN_VERSION
+        )),
+        Availability::Missing(reason) => Some(format!(
+            "git-annex is not available ({reason}), so the artifacts cannot be checked. Installing it {NOT_FOR_AN_AGENT}"
+        )),
+    };
+    if let Some(message) = unusable {
+        return Ok(vec![Finding::error(ANNEX_VERSION, STORE_DIR, message)]);
     }
 
     let has_links = tracked.iter().any(|file| file.mode == git::SYMLINK_MODE);
@@ -711,6 +831,11 @@ fn artifacts(
 
 /// How the staged content of an unlocked annexed file starts.
 const ANNEX_POINTER: &str = "/annex/objects/";
+
+/// The end of a finding about a git-annex that cannot be used. Changing the machine's
+/// packages is not something an agent should do to make a check pass.
+const NOT_FOR_AN_AGENT: &str =
+    "is for the person who runs this machine: tell them, and do not install packages yourself";
 
 /// Whether two lists of stems hold different evidence. The order of the stems is not
 /// evidence, and neither are the dates: a recheck that finds the same output or the same

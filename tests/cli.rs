@@ -130,12 +130,22 @@ impl Repo {
     }
 
     fn epistem_in(&self, dir: &Path, args: &[&str]) -> Run {
+        self.run_epistem(dir, args, &[])
+    }
+
+    /// Runs `epistem` in the repository with more environment variables set.
+    fn epistem_with(&self, args: &[&str], variables: &[(&str, &str)]) -> Run {
+        self.run_epistem(&self.root, args, variables)
+    }
+
+    fn run_epistem(&self, dir: &Path, args: &[&str], variables: &[(&str, &str)]) -> Run {
         let mut command = Command::new(env!("CARGO_BIN_EXE_epistem"));
         command.current_dir(dir).args(args);
         self.isolate(&mut command);
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }
+        command.envs(variables.iter().copied());
         let output = command.output().unwrap();
         Run {
             code: output.status.code().unwrap(),
@@ -628,31 +638,48 @@ fn fake_annex(repo: &Repo, version: &str) -> PathBuf {
 }
 
 #[test]
-fn a_git_annex_older_than_the_minimum_is_an_error() {
+fn a_git_annex_older_than_the_minimum_matters_only_where_git_annex_is_needed() {
     let mut repo = Repo::new();
     repo.ok(&["init"]);
-    repo.record("sleep-current", "");
+    repo.record("plain", "");
+    repo.commit_all("a store without artifacts");
+    let real_path = std::env::var("PATH").unwrap();
+    let old = format!("{}:{real_path}", fake_annex(&repo, "10.20261025").display());
+
+    // Without artifacts the check needs no git-annex, so an old one is no worse than
+    // none: the store passes, in a commit hook and in an agent hook as well.
+    repo.path = Some(old.clone());
     assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
-
-    let bin = fake_annex(&repo, "10.20261025");
-    repo.path = Some(format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap()
-    ));
-
-    let check = repo.epistem(&["check"]);
-    assert_eq!(check.code, 1, "{check:?}");
-    assert_eq!(check.checks(), ["annex-version"]);
-    assert!(
-        check
-            .stdout
-            .contains("git-annex 10.20261025 is older than the minimum 10.20261026")
+    assert_eq!(
+        repo.ok(&["check", "--staged"]).stdout,
+        "0 errors, 0 warnings\n"
     );
-
+    let hook = repo.epistem(&["check", "--agent-hook"]);
+    assert_eq!(
+        (hook.code, hook.stdout.as_str(), hook.stderr.as_str()),
+        (0, "", "")
+    );
+    // The commands that use git-annex say why they cannot.
     let init = repo.epistem(&["init"]);
     assert_eq!(init.code, 2, "{init:?}");
     assert!(init.stderr.contains("older than the minimum"), "{init:?}");
+
+    // With an artifact, the check cannot do its work and says so.
+    repo.path = None;
+    let key = repo.add_artifact("sleep-current", b"capture bytes");
+    repo.record("sleep-current", &artifact_stem(ARTIFACT, &key));
+    repo.path = Some(old);
+    let check = repo.epistem(&["check"]);
+    assert_eq!(check.code, 1, "{check:?}");
+    let report = "epistem: error: git-annex 10.20261025 is older than the minimum 10.20261026, so the artifacts cannot be checked. Upgrading it is for the person who runs this machine: tell them, and do not install packages yourself [annex-version]\n\
+                  1 error, 0 warnings\n";
+    assert_eq!(check.stdout, report);
+    // The agent is held to report it, and is not told to fix it.
+    let hook = repo.epistem(&["check", "--agent-hook"]);
+    assert_eq!(
+        (hook.code, hook.stdout.as_str(), hook.stderr.as_str()),
+        (2, "", report)
+    );
 }
 
 /// The directory of the first `git` on `PATH`.
@@ -1493,15 +1520,21 @@ fn the_staged_check_reads_cited_files_and_the_block_from_the_index() {
     );
     repo.git(&["add", "src/limits.py"]);
 
-    // A stale block is staged and the work tree has it regenerated.
+    // A stale block is staged and the work tree has it regenerated, so the block only
+    // has to be staged.
     let current = repo.read("AGENTS.md");
-    repo.write(
-        "AGENTS.md",
-        &current.replace("topic of batch-limit", "an old topic"),
-    );
+    let stale = current.replace("topic of batch-limit", "an old topic");
+    repo.write("AGENTS.md", &stale);
     repo.git(&["add", "AGENTS.md"]);
     repo.write("AGENTS.md", &current);
     assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    assert_eq!(
+        repo.epistem(&["check", "--staged"]).stdout,
+        "AGENTS.md: error: the staged block does not match the staged records, and the block in the work tree does: run `git add AGENTS.md` [index-block]\n\
+         1 error, 0 warnings\n"
+    );
+    // Stale in the work tree as well, it has to be generated first.
+    repo.write("AGENTS.md", &stale);
     assert_eq!(
         repo.epistem(&["check", "--staged"]).stdout,
         "AGENTS.md: error: the epistem block is out of date: run `epistem index` [index-block]\n\
@@ -3362,4 +3395,323 @@ fn an_error_that_is_already_in_the_store_does_not_block_another_write() {
     assert_eq!(refreshed.code, 0, "{refreshed:?}");
     // A stem added to the unfinished record is not refused for what the record lacks.
     repo.ok(&["stem", "add", "half", "command", "run=x", "output=o"]);
+}
+
+/// A `git-annex` that reports `version`, and for `add` exits with success having printed
+/// and annexed nothing, as git-annex does for a file name it cannot decode.
+fn silent_annex(repo: &Repo) -> PathBuf {
+    let bin = repo.base().join("silent-bin");
+    fs::create_dir(&bin).unwrap();
+    let script = bin.join("git-annex");
+    fs::write(
+        &script,
+        "#!/bin/sh\ncase \"$1\" in\n  version) echo 10.20261113; exit 0 ;;\n  add) exit 0 ;;\n  *) exit 1 ;;\nesac\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+#[test]
+fn a_git_annex_run_that_adds_nothing_is_a_failure_with_its_own_message() {
+    let mut repo = store_with_r();
+    repo.git(&["config", "annex.dotfiles", "true"]);
+    let source = repo.base().join("capture.bin");
+    fs::write(&source, b"capture bytes").unwrap();
+    let bin = silent_annex(&repo);
+    repo.path = Some(format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap()
+    ));
+
+    let run = repo.epistem(&["artifact", "add", source.to_str().unwrap(), "--record", "r"]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert!(
+        run.stderr
+            .contains("git-annex reported no file and annexed nothing"),
+        "{run:?}"
+    );
+    assert!(!run.stderr.contains("is not an annexed file"), "{run:?}");
+    assert!(
+        fs::symlink_metadata(repo.root.join("epistem/.artifacts/r/capture.bin")).is_err(),
+        "the copy is removed"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_artifact_with_a_name_that_is_not_ascii_is_added_in_any_locale() {
+    let repo = store_with_r();
+    let source = repo.base().join("na\u{ef}ve.png");
+    fs::write(&source, b"image bytes").unwrap();
+    for locale in ["C", "POSIX", "en_US.UTF-8"] {
+        let added = repo.epistem_with(
+            &["artifact", "add", source.to_str().unwrap(), "--record", "r"],
+            &[("LC_ALL", locale)],
+        );
+        assert_eq!(added.code, 0, "{locale}: {added:?}");
+        let fetched = repo.epistem_with(
+            &["artifact", "get", ".artifacts/r/na\u{ef}ve.png"],
+            &[("LC_ALL", locale)],
+        );
+        assert_eq!(fetched.code, 0, "{locale}: {fetched:?}");
+    }
+}
+
+#[test]
+fn a_cited_path_in_the_wrong_letter_case_is_refused_with_the_real_name() {
+    // On a file system that ignores letter case the misspelled path opens the file, and
+    // on one that does not it names no file. The answer is the same on both.
+    let repo = store_with_r();
+    repo.write("docs/Notes.txt", "a fact\n");
+    repo.commit_all("add the notes");
+    let before = repo.read("epistem/r.md");
+    let real_name = "`docs/notes.txt` is spelled `docs/Notes.txt` in the repository";
+
+    let added = repo.epistem(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=docs/notes.txt",
+        "lines=1",
+    ]);
+    assert_eq!(added.code, 2, "{added:?}");
+    assert!(added.stderr.contains(real_name), "{added:?}");
+    assert_eq!(repo.read("epistem/r.md"), before);
+
+    // Written by hand, it is an error in the work tree and in the index, and refresh
+    // does not read the file under the wrong name.
+    repo.record("by-hand", &source_stem("docs/notes.txt", "a fact"));
+    let expected = format!(
+        "epistem/by-hand.md: error: stem 1 (source): {real_name}: cite it under that name [stem-field]\n1 error, 0 warnings\n"
+    );
+    assert_eq!(repo.epistem(&["check"]).stdout, expected);
+    repo.git(&["add", "--all"]);
+    assert_eq!(repo.epistem(&["check", "--staged"]).stdout, expected);
+    let refreshed = repo.epistem(&["stem", "refresh", "by-hand"]);
+    assert_eq!(refreshed.code, 2, "{refreshed:?}");
+    assert!(refreshed.stderr.contains(real_name), "{refreshed:?}");
+}
+
+#[test]
+fn a_repository_that_git_refuses_is_reported_with_the_reason_git_gives() {
+    let (repo, _) = committed_store();
+    // git treats the repository as owned by another user, as it does for root on a
+    // checkout that a user owns.
+    let refused = [("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")];
+    for arguments in [&["list"][..], &["check"], &["show", "batch-limit"]] {
+        let run = repo.epistem_with(arguments, &refused);
+        assert_eq!(run.code, 2, "{arguments:?}: {run:?}");
+        assert!(
+            run.stderr.contains("dubious ownership"),
+            "{arguments:?}: {run:?}"
+        );
+        assert!(
+            !run.stderr.contains("is not inside a git work tree"),
+            "{arguments:?}: {run:?}"
+        );
+    }
+    // The hook reports a check that could not run. Staying silent would read as a pass.
+    let hook = repo.epistem_with(&["check", "--agent-hook"], &refused);
+    assert_eq!(hook.code, 2, "{hook:?}");
+    assert!(hook.stderr.contains("dubious ownership"), "{hook:?}");
+
+    // A directory that is in no repository is still that.
+    let outside = repo.epistem_in(&repo.base(), &["list"]);
+    assert_eq!(outside.code, 2, "{outside:?}");
+    assert!(
+        outside.stderr.contains("is not inside a git work tree"),
+        "{outside:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_record_file_whose_name_is_not_utf8_is_a_finding_in_both_modes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let (repo, _) = committed_store();
+    let name = OsStr::from_bytes(b"bad\xff.md");
+    fs::write(
+        repo.root.join("epistem").join(name),
+        record_text("bad", "low", ""),
+    )
+    .unwrap();
+    let finding = "error: the file name is not valid UTF-8: rename the file [record-format]";
+
+    let work_tree = repo.epistem(&["check"]);
+    assert_eq!(work_tree.code, 1, "{work_tree:?}");
+    assert!(work_tree.stdout.contains(finding), "{work_tree:?}");
+    repo.git(&["add", "--all"]);
+    let staged = repo.epistem(&["check", "--staged"]);
+    assert_eq!(staged.code, 1, "{staged:?}");
+    assert!(staged.stdout.contains(finding), "{staged:?}");
+}
+
+#[test]
+fn a_writer_says_that_it_waits_for_the_lock_and_gives_up_after_the_limit() {
+    let repo = store_with_r();
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(repo.root.join(".git/epistem.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let limit = [("EPISTEM_LOCK_TIMEOUT", "3")];
+
+    // Commands that only read do not take the lock.
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    repo.ok(&["list"]);
+    repo.ok(&["show", "r"]);
+
+    let started = Instant::now();
+    let waited = repo.epistem_with(&["assess", "r"], &limit);
+    assert_eq!(waited.code, 2, "{waited:?}");
+    assert!(started.elapsed() >= Duration::from_secs(3), "{waited:?}");
+    assert_eq!(
+        waited.stderr,
+        "epistem: waiting for another epistem command to finish: it holds the lock .git/epistem.lock\n\
+         epistem: the lock .git/epistem.lock was still held after 3 seconds: if no other epistem command is running, run the command again\n"
+    );
+    assert!(!repo.read("epistem/r.md").contains("assessed"));
+
+    // An artifact is annexed without the lock, which is taken only to write a stem.
+    let source = repo.base().join("capture.bin");
+    fs::write(&source, b"capture bytes").unwrap();
+    let added = repo.epistem_with(
+        &["artifact", "add", source.to_str().unwrap(), "--record", "r"],
+        &limit,
+    );
+    assert_eq!(added.code, 0, "{added:?}");
+    assert_eq!(added.stderr, "");
+
+    drop(lock);
+    repo.ok(&["assess", "r"]);
+}
+
+#[test]
+fn a_file_that_was_made_read_only_is_not_replaced() {
+    let repo = store_with_r();
+    let read_only = |path: &str| {
+        fs::set_permissions(repo.root.join(path), fs::Permissions::from_mode(0o444)).unwrap();
+    };
+    read_only("epistem/r.md");
+    let before = repo.read("epistem/r.md");
+    for arguments in [
+        &["stem", "add", "r", "command", "run=x", "output=o"][..],
+        &["assess", "r"],
+    ] {
+        let run = repo.epistem(arguments);
+        assert_eq!(run.code, 2, "{arguments:?}: {run:?}");
+        assert!(
+            run.stderr.contains("cannot write") && run.stderr.contains("epistem/r.md"),
+            "{arguments:?}: {run:?}"
+        );
+    }
+    assert_eq!(repo.read("epistem/r.md"), before);
+
+    read_only("AGENTS.md");
+    let agents = repo.read("AGENTS.md");
+    let new = repo.epistem(&[
+        "new",
+        "other",
+        "--topic",
+        "t",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+    assert_eq!(new.code, 2, "{new:?}");
+    assert!(
+        new.stderr.contains("cannot write") && new.stderr.contains("AGENTS.md"),
+        "{new:?}"
+    );
+    assert_eq!(repo.read("AGENTS.md"), agents);
+    assert!(
+        !repo.root.join("epistem/other.md").exists(),
+        "a record that the block cannot list is not created"
+    );
+    let index = repo.epistem(&["index"]);
+    assert_eq!(index.code, 0, "the block is current, so nothing is written");
+}
+
+#[test]
+fn a_leftover_temporary_file_is_reported() {
+    let (repo, _) = committed_store();
+    repo.write("epistem/.epistem-abc123.tmp", "half a record\n");
+    repo.write(".epistem-def456.tmp", "half a block\n");
+
+    let work_tree = repo.ok(&["check"]);
+    assert_eq!(
+        work_tree.stdout,
+        ".epistem-def456.tmp: warning: a temporary file that an epistem command left behind: delete it [temporary-file]\n\
+         epistem/.epistem-abc123.tmp: warning: a temporary file that an epistem command left behind: delete it [temporary-file]\n\
+         0 errors, 2 warnings\n"
+    );
+    // Staged, they would be part of the commit.
+    repo.git(&["add", "--all"]);
+    let staged = repo.epistem(&["check", "--staged"]);
+    assert_eq!(staged.code, 1, "{staged:?}");
+    assert_eq!(
+        staged.stdout,
+        ".epistem-def456.tmp: error: a temporary file that an epistem command left behind is staged: take it out with `git rm --cached .epistem-def456.tmp` and delete it [temporary-file]\n\
+         epistem/.epistem-abc123.tmp: error: a temporary file that an epistem command left behind is staged: take it out with `git rm --cached epistem/.epistem-abc123.tmp` and delete it [temporary-file]\n\
+         2 errors, 0 warnings\n"
+    );
+}
+
+#[test]
+fn a_staged_block_that_differs_says_which_file_to_stage() {
+    let (repo, _) = committed_store();
+    repo.ok(&[
+        "new",
+        "later",
+        "--topic",
+        "found later",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+    let not_staged = "AGENTS.md: error: the staged block lists `later`, and `epistem/later.md` is not staged: run `git add epistem/later.md` [index-block]\n\
+                      1 error, 0 warnings\n";
+
+    // The block is staged and the record it lists is not: `epistem index` would write
+    // the same block again.
+    repo.git(&["add", "AGENTS.md"]);
+    assert_eq!(repo.epistem(&["check", "--staged"]).stdout, not_staged);
+    repo.git(&["add", "--intent-to-add", "epistem/later.md"]);
+    assert_eq!(repo.epistem(&["check", "--staged"]).stdout, not_staged);
+
+    // The other way round: the record is staged and the block that lists it is not.
+    repo.git(&["add", "epistem/later.md"]);
+    repo.git(&["restore", "--staged", "AGENTS.md"]);
+    assert_eq!(
+        repo.epistem(&["check", "--staged"]).stdout,
+        "AGENTS.md: error: the staged block does not match the staged records, and the block in the work tree does: run `git add AGENTS.md` [index-block]\n\
+         1 error, 0 warnings\n"
+    );
+    repo.git(&["add", "AGENTS.md"]);
+    assert_eq!(
+        repo.ok(&["check", "--staged"]).stdout,
+        "0 errors, 0 warnings\n"
+    );
+
+    // A block that was never staged: `epistem index` finds the one in the work tree
+    // current and writes nothing.
+    repo.git(&["rm", "--quiet", "--cached", "AGENTS.md"]);
+    assert_eq!(
+        repo.epistem(&["check", "--staged"]).stdout,
+        "AGENTS.md: error: the index has no epistem block in `AGENTS.md`, and the block in the work tree matches the staged records: run `git add AGENTS.md` [index-block]\n\
+         1 error, 0 warnings\n"
+    );
 }

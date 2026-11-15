@@ -27,6 +27,7 @@ mod record;
 mod report;
 mod secrets;
 mod show;
+mod spelling;
 mod staged;
 mod state;
 mod stem;

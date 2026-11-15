@@ -101,11 +101,14 @@ Two commands are made for agent hooks.
 
 - A failing run prints the findings on standard error and exits with 2, which is how
   the harnesses below take a reason to continue. A check that could not run does the
-  same.
+  same. One case is a repository that git refuses to use, such as a checkout owned by
+  another user: the hook prints git's message.
 - The findings of such a run end with one line that tells the agent to run
   `epistem check` again after its fix and to fix what that reports. A fix can raise a
   new finding: correcting a stem raises `confidence-unchanged`. The second stop is not
-  held, so the agent would not be shown it. The line is left out of `--format json`.
+  held, so the agent would not be shown it. The line is left out of `--format json`,
+  and when the only failing finding is `annex-version`, which tells the agent to report
+  the git-annex version to the user and to install nothing.
 - A passing run prints nothing and exits with 0. So does a run in a repository with no
   store, or in a directory that is not in a repository.
 - It reads the hook's JSON input from standard input. When that has
@@ -282,6 +285,11 @@ epistem check --strict --base "$(git merge-base origin/<branch> HEAD)"
   stage the result first.
 - A `source` stem's file has to be staged with the record. `check --staged` reports a
   file that is in the work tree and not in the index, with `git add <path>` as the fix.
+- A record and the block that lists it have to be staged together. When only one is
+  staged, the `index-block` finding names the file to `git add`. A record added with
+  `git add --intent-to-add` counts as not staged, as the commit leaves it out.
+- A staged `.epistem-*.tmp` file fails the run (`temporary-file`). It is a leftover of
+  a command that was stopped while it wrote.
 - `--agent-hook` waits up to two seconds for the harness to finish writing standard
   input, then goes on as if there were none.
 - `epistem list` outside a git repository is an error. Configure the session-start hook

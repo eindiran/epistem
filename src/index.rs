@@ -10,7 +10,9 @@ use std::io;
 
 use crate::edit;
 use crate::error::Error;
-use crate::store::{AGENTS_FILE, RecordFile, STORE_DIR, Store, record_rel_path, replace_file};
+use crate::store::{
+    AGENTS_FILE, RecordFile, STORE_DIR, Store, record_id, record_rel_path, replace_file,
+};
 
 /// The line that opens the block.
 pub(crate) const BEGIN: &str = "<!-- epistem:begin -->";
@@ -45,6 +47,17 @@ pub(crate) fn lines(files: &[RecordFile]) -> Result<Vec<String>, Error> {
                 return Err(unusable("`topic` is missing or is not a single line"));
             }
             Ok(line(&file.file_id, &record.topic))
+        })
+        .collect()
+}
+
+/// The ids of the records that the index lines of `block` list.
+pub(crate) fn listed(block: &str) -> Vec<&str> {
+    block
+        .lines()
+        .filter_map(|line| {
+            let (path, _) = line.strip_prefix("- `")?.split_once("`: ")?;
+            record_id(path)
         })
         .collect()
 }
@@ -193,6 +206,21 @@ mod tests {
             line("a-first", "the first topic"),
             line("b-second", "the second topic"),
         ]
+    }
+
+    #[test]
+    fn the_listed_ids_are_read_back_from_a_block() {
+        let block = render(&[
+            line("a-first", "the first topic"),
+            line("b-second", "a topic with `code`: and a colon"),
+        ]);
+        assert_eq!(listed(&block), ["a-first", "b-second"]);
+        assert_eq!(listed(&render(&[])), Vec::<&str>::new());
+        // A line of the same shape that names no record is not an index line.
+        assert_eq!(
+            listed("- `docs/notes.md`: elsewhere\n- plain\n"),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]
