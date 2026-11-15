@@ -25,11 +25,19 @@ on what it covers.
 - `epistem/eval-confidence-left-unchanged.md`: whether an agent updates confidence when it rewrites the evidence
 - `epistem/eval-index-read.md`: whether agents read notes that the always-loaded text only lists
 - `epistem/eval-precedence-sentence.md`: what the precedence sentence did to stale-note following in the eval
+- `epistem/eval-runs.md`: the agent-docs eval runs, and the stored copy of their results
 - `epistem/eval-write-gate.md`: what the write gate sentence did in the eval, before it was reworded
 - `epistem/eval-write-invitation.md`: whether agents add notes without being asked to
 - `epistem/gemini-hook-contract.md`: how a Gemini CLI hook gets its message to the model
+- `epistem/live-run-command-stem-expiry.md`: how command stems written in one session expire
+- `epistem/live-run-doc-split.md`: why doc-size offers an exemption and advises against splitting a doc
+- `epistem/live-run-nudge-hook-coverage.md`: when the epistem-nudge hook added context in two live runs
+- `epistem/live-run-quotes-find-errors.md`: what citing evidence for each claim found in two repositories' docs
 - `epistem/live-run-recheck-by-rewrite.md`: why the block names `epistem stem add` and `epistem stem refresh`
 - `epistem/live-run-record-misuse.md`: why the help states one claim per record and an exact `run`
+- `epistem/live-run-same-day-judgment.md`: why assess records a digest of the stems it judged
+- `epistem/live-run-shared-documents.md`: why a stem may cite an artifact that another record stores
+- `epistem/live-run-store-size.md`: how many records a first pass over a repository's docs produced
 - `epistem/pre-commit-hook-order.md`: the order of `git annex init` and `pre-commit install`
 - `epistem/pre-commit-try-repo.md`: whether the pre-commit framework can build and run the epistem-check hook
 - `epistem/stop-hook-live-runs.md`: what Claude Code did with the check as its Stop hook
