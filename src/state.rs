@@ -15,7 +15,7 @@ use crate::date;
 use crate::error::Error;
 use crate::git;
 use crate::provenance::Provenance;
-use crate::record::Stem;
+use crate::record::{JUDGED_LEN, Stem, Value};
 use crate::store::RecordFile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -64,6 +64,49 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
             let _ = write!(hex, "{byte:02x}");
             hex
         })
+}
+
+/// `stems` as evidence, in a fixed order and without their dates. The order of the stems
+/// is not evidence, and neither are the dates: a recheck that finds the same output or
+/// the same quote moves `observed` and `expires` and confirms what the stem already said.
+pub(crate) fn evidence(stems: &[Stem]) -> Vec<Stem> {
+    let mut stems: Vec<Stem> = stems
+        .iter()
+        .map(|stem| {
+            let mut stem = stem.clone();
+            stem.fields.remove("observed");
+            stem.fields.remove("expires");
+            stem
+        })
+        .collect();
+    stems.sort();
+    stems
+}
+
+/// A digest of [`evidence`], as `epistem assess` records it in `judged`: the same for
+/// two lists of stems when they hold the same evidence.
+pub(crate) fn evidence_digest(stems: &[Stem]) -> String {
+    let mut text = String::new();
+    // Each piece is written with its length and each stem with its number of fields, so
+    // that no two lists of stems give the same text.
+    let mut piece = |part: &str| {
+        // Writing to a String cannot fail.
+        let _ = write!(text, "{}:{part}", part.len());
+    };
+    for stem in evidence(stems) {
+        piece(&stem.fields.len().to_string());
+        piece(stem.provenance.map_or("", Provenance::name));
+        for (name, value) in &stem.fields {
+            piece(name);
+            match value {
+                Value::Text(value) => piece(value),
+                Value::Count(count) => piece(&count.to_string()),
+            }
+        }
+    }
+    let mut digest = sha256_hex(text.as_bytes());
+    digest.truncate(JUDGED_LEN);
+    digest
 }
 
 /// What a `source` stem cites. A stem with `rev` is pinned to that commit: what it cites
@@ -551,6 +594,54 @@ mod tests {
         assert!(
             assessed[0].reasons[0]
                 .starts_with("stem 1 (source): the SHA-256 of `part.step` is now ")
+        );
+    }
+
+    #[test]
+    fn the_digest_follows_the_evidence_and_not_the_order_or_the_dates() {
+        let stems = |text: &str| record("r", text).stems().to_vec();
+        let command = |output: &str, observed: &str| {
+            format!(
+                "[[stem]]\nprovenance = \"command\"\nrun = \"x\"\noutput = \"{output}\"\nobserved = \"{observed}\"\nexpires = \"2026-12-31\"\n"
+            )
+        };
+        let quote = source_stem("a.rs", "x");
+        let digest = evidence_digest(&stems(&format!("{}{quote}", command("50", "2026-11-01"))));
+        assert_eq!(digest.len(), 16);
+        assert!(
+            digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "{digest}"
+        );
+
+        let reordered = format!("{quote}{}", command("50", "2026-11-01"));
+        assert_eq!(evidence_digest(&stems(&reordered)), digest);
+        let rechecked = format!("{}{quote}", command("50", "2026-11-14"));
+        assert_eq!(evidence_digest(&stems(&rechecked)), digest);
+
+        for other in [
+            format!("{}{quote}", command("80", "2026-11-01")),
+            command("50", "2026-11-01"),
+            format!(
+                "{}{}",
+                command("50", "2026-11-01"),
+                source_stem("a.rs", "y")
+            ),
+            format!(
+                "{}{}",
+                command("50", "2026-11-01"),
+                source_stem("b.rs", "x")
+            ),
+            String::new(),
+        ] {
+            assert_ne!(evidence_digest(&stems(&other)), digest, "{other}");
+        }
+        // Where one field ends and the next starts is part of the evidence.
+        let run_and_output = |run: &str, output: &str| {
+            command(output, "2026-11-01").replace("run = \"x\"", &format!("run = \"{run}\""))
+        };
+        assert_ne!(
+            evidence_digest(&stems(&run_and_output("ab", "c"))),
+            evidence_digest(&stems(&run_and_output("a", "bc")))
         );
     }
 

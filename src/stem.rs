@@ -396,21 +396,63 @@ pub(crate) fn add(
 }
 
 /// Whether `epistem check` asks for the confidence of the record `id` to be judged again
-/// now that `added` is one of its stems. It compares the stems with the record at `HEAD`,
-/// so a record that no commit holds yet is not asked about: its confidence was given
-/// with the record. A judgment dated `assessed`, before the stem was observed, is asked
-/// about in either case.
+/// now that `stem` was added to it or holds other evidence. It compares the stems with
+/// the record at `HEAD`, so a record that no commit holds yet is not asked about: its
+/// confidence was given with the record. A judgment dated `assessed`, before the stem
+/// was observed, is asked about in either case.
 fn asks_for_judgment(
     store: &Store,
     id: &str,
     assessed: Option<Date>,
-    added: &Stem,
+    stem: &Stem,
 ) -> Result<bool, Error> {
-    let observed = added.text("observed").and_then(date::parse);
+    let observed = stem.text("observed").and_then(date::parse);
     let outdated = assessed
         .zip(observed)
         .is_some_and(|(assessed, observed)| assessed < observed);
     Ok(outdated || git::file_at(store.root(), "HEAD", &record_rel_path(id))?.is_some())
+}
+
+/// `text` with each Markdown link `[label](target)` replaced by its label.
+fn without_links(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after.find(']').and_then(|close| {
+            let target = after[close + 1..].strip_prefix('(')?;
+            let end = target.find(')')?;
+            Some((&after[..close], &target[end + 1..]))
+        });
+        if let Some((label, remainder)) = link {
+            plain.push_str(&rest[..open]);
+            plain.push_str(label);
+            rest = remainder;
+        } else {
+            plain.push_str(&rest[..=open]);
+            rest = after;
+        }
+    }
+    plain.push_str(rest);
+    plain
+}
+
+/// Says on `out` when `old` and `new` are the same text once each Markdown link is
+/// replaced by its label. A link added to a quoted line is the common small difference,
+/// and the diff alone does not show that nothing else changed.
+fn say_if_only_links_differ(
+    out: &mut dyn Write,
+    label: &str,
+    old: &str,
+    new: &str,
+) -> Result<(), Error> {
+    if state::normalize(&without_links(old)) == state::normalize(&without_links(new)) {
+        say(
+            out,
+            &format!("{label}: the two differ only in Markdown links"),
+        )?;
+    }
+    Ok(())
 }
 
 /// The table of a longest common subsequence has one cell per pair of lines. Past this
@@ -563,6 +605,7 @@ fn recheck_command(
     for line in diff(old, &new) {
         say(out, &line)?;
     }
+    say_if_only_links_differ(out, label, old, &new)?;
     if !accept {
         say(
             out,
@@ -631,6 +674,7 @@ fn recheck_source(
             for line in diff(old, &new) {
                 say(out, &line)?;
             }
+            say_if_only_links_differ(out, label, old, &new)?;
             fields.push(("quote", new));
         }
         if stem.text("sha256").is_some() {
@@ -682,7 +726,8 @@ fn recheck_source(
 }
 
 /// Says what a refresh wrote: the new dates, the judgment date when it moved, and, after
-/// evidence that differs, that the claim has to be read again.
+/// evidence that differs, that the claim is to be checked against it. The difference
+/// may be small, so the line does not say that the claim no longer holds.
 fn say_what_changed(
     out: &mut dyn Write,
     id: &str,
@@ -707,7 +752,7 @@ fn say_what_changed(
         say(
             out,
             &format!(
-                "The claim in the body of {} was written for the old evidence: read it again and correct it if it no longer holds.",
+                "Check that the claim in the body of {} still holds with this evidence, and correct it if it does not.",
                 record_rel_path(id)
             ),
         )?;
@@ -825,7 +870,10 @@ pub(crate) fn refresh(
 
     let refreshed = &parsed.record.stems[number - 1];
     say_what_changed(out, id, refreshed, reassessed.then_some(today), confirmed)?;
-    if !confirmed && record.confidence.is_some() {
+    if !confirmed
+        && record.confidence.is_some()
+        && asks_for_judgment(store, id, parsed.record.assessed, refreshed)?
+    {
         say(out, &judge_again(id))?;
     }
     Ok(true)
@@ -878,6 +926,54 @@ mod tests {
             provenance.to_string().contains("is not a field"),
             "{provenance}"
         );
+    }
+
+    #[test]
+    fn a_link_is_replaced_by_its_label() {
+        assert_eq!(
+            without_links("| [U4](parts/u4.md) | 3.3 V regulator |"),
+            "| U4 | 3.3 V regulator |"
+        );
+        assert_eq!(
+            without_links("see [the `run` field](design.md#stems) and [hooks](hooks.md)."),
+            "see the `run` field and hooks."
+        );
+        // Brackets that are not a link stay as they are.
+        for plain in [
+            "values[3] = 1",
+            "a [note] (see below)",
+            "[label](unclosed",
+            "- [ ] a task",
+            "no brackets",
+            "",
+        ] {
+            assert_eq!(without_links(plain), plain, "{plain}");
+        }
+    }
+
+    #[test]
+    fn only_a_difference_in_links_is_said_to_be_one() {
+        let said = |old: &str, new: &str| {
+            let mut out = Vec::new();
+            say_if_only_links_differ(&mut out, "stem 1 (source)", old, new).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let note = "stem 1 (source): the two differ only in Markdown links\n";
+        assert_eq!(
+            said("| U4 | regulator |", "| [U4](u4.md) | regulator |"),
+            note
+        );
+        // A link that is taken away, or that leads elsewhere, is still only a link.
+        assert_eq!(said("see [hooks](hooks.md)", "see hooks"), note);
+        assert_eq!(
+            said("see [hooks](hooks.md)", "see [hooks](checks.md)"),
+            note
+        );
+        assert_eq!(
+            said("| U4 | regulator |", "| [U4](u4.md) | 5 V regulator |"),
+            ""
+        );
+        assert_eq!(said("see [hooks](hooks.md)", "see [checks](hooks.md)"), "");
     }
 
     #[test]

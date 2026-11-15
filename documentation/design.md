@@ -61,6 +61,7 @@ Confidence is medium: one board and one run.
 | `topic` | What the record is about, in one line. It is the record's line in the index |
 | `confidence` | `low`, `medium`, or `high`: how sure the writer is that the claim is true today. Every record has one (`Decided`) |
 | `assessed` | Optional (`Decided`). The day the writer last judged `confidence` against the stems |
+| `judged` | Optional (`Proposed`). A digest of the stems that were judged, 16 hexadecimal characters, which `epistem assess` writes with `assessed` |
 | `recheck` | A command or procedure that would confirm or refute the claim |
 | `[[stem]]` | Zero or more pieces of evidence (`Decided`) |
 
@@ -127,6 +128,10 @@ and staleness rules are not.
   is an error (`epistem/eval-confidence-left-unchanged.md`). Adding `assessed` is a
   change. Reordering stems is not, and neither is a stem that differs only in `observed`
   and `expires`. A record that is not in the base is not compared.
+- A record whose `judged` matches its stems as they are passes that check (`Proposed`).
+  `assessed` is a day, so it stays the same when a record is judged, committed, changed,
+  and judged again within one. The digest leaves out stem order, `observed`, and
+  `expires`.
 - `confidence-outdated`: `assessed` is before the `observed` of a stem. `source` and
   `record` stems have no `observed`, so only the comparison with the base covers them.
 

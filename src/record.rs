@@ -18,7 +18,19 @@ use crate::store::{ARTIFACTS_DIR, STORE_DIR};
 
 pub(crate) const FENCE: &str = "+++";
 
-const RECORD_FIELDS: [&str; 6] = ["id", "topic", "confidence", "assessed", "recheck", "stem"];
+const RECORD_FIELDS: [&str; 7] = [
+    "id",
+    "topic",
+    "confidence",
+    "assessed",
+    "judged",
+    "recheck",
+    "stem",
+];
+
+/// The length of `judged`, in hexadecimal characters. 64 bits tell one set of stems from
+/// another, which is all the field is for.
+pub(crate) const JUDGED_LEN: usize = 16;
 
 /// The writer's judgment of how sure the claim is true today.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -101,6 +113,11 @@ pub(crate) struct Record {
     /// The day the writer last judged `confidence` against the stems. The field is
     /// optional. `None` also when it is present and not a date, which has an [`Issue`].
     pub(crate) assessed: Option<Date>,
+    /// A digest of the stems that `confidence` was last judged against, which
+    /// `epistem assess` writes. `assessed` is a day, and cannot show that a record was
+    /// judged again after its stems changed within one. `None` also when the field is
+    /// present and not such a digest, which has an [`Issue`].
+    pub(crate) judged: Option<String>,
     pub(crate) recheck: String,
     pub(crate) stems: Vec<Stem>,
     /// The Markdown after the front matter, trimmed.
@@ -194,6 +211,8 @@ pub(crate) fn parse(text: &str, file_id: &str) -> Result<Parsed, String> {
         date
     });
 
+    let judged = judged_digest(&table, &mut record_issue);
+
     let recheck = record_text(&table, "recheck", &mut record_issue);
 
     let body = body.trim().to_owned();
@@ -234,6 +253,7 @@ pub(crate) fn parse(text: &str, file_id: &str) -> Result<Parsed, String> {
             topic,
             confidence,
             assessed,
+            judged,
             recheck,
             stems,
             body,
@@ -295,6 +315,22 @@ fn describe_toml_error(front: &str, err: &toml::de::Error) -> String {
         None => String::new(),
     };
     format!("the front matter is not valid TOML{place}: {message}. {TOML_HELP}")
+}
+
+/// The `judged` field of the record. `None` when it is absent, and when it is not a
+/// digest, which is reported.
+fn judged_digest(table: &toml::Table, issue: &mut impl FnMut(String)) -> Option<String> {
+    match table.get("judged")? {
+        toml::Value::String(digest) if is_hex(digest, &[JUDGED_LEN]) => {
+            Some(digest.to_ascii_lowercase())
+        }
+        _ => {
+            issue(format!(
+                "`judged` must be {JUDGED_LEN} hexadecimal characters: `epistem assess` writes it"
+            ));
+            None
+        }
+    }
 }
 
 /// A required string field of the record. Returns an empty string and reports an issue
@@ -978,6 +1014,37 @@ Confidence is medium: one board and one run.
             assert_eq!(
                 messages(&with(invalid), "r"),
                 ["`assessed` must be a date in YYYY-MM-DD form"],
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn judged_is_optional_and_a_digest_of_sixteen_hexadecimal_characters() {
+        let with = |judged: &str| {
+            record_with_stems("").replace("recheck = ", &format!("{judged}\nrecheck = "))
+        };
+        let parsed = parse(&with("judged = \"9C1F0a3be2d47c55\""), "r").unwrap();
+        assert_eq!(parsed.issues, []);
+        assert_eq!(parsed.record.judged.as_deref(), Some("9c1f0a3be2d47c55"));
+        assert_eq!(
+            parse(&record_with_stems(""), "r").unwrap().record.judged,
+            None
+        );
+
+        for invalid in [
+            "judged = \"\"",
+            "judged = \"9c1f0a3be2d47c5\"",
+            "judged = \"9c1f0a3be2d47c55ff\"",
+            "judged = \"today, by reading\"",
+            "judged = 2026-11-14",
+            "judged = true",
+        ] {
+            let parsed = parse(&with(invalid), "r").unwrap();
+            assert_eq!(parsed.record.judged, None, "{invalid}");
+            assert_eq!(
+                messages(&with(invalid), "r"),
+                ["`judged` must be 16 hexadecimal characters: `epistem assess` writes it"],
                 "{invalid}"
             );
         }

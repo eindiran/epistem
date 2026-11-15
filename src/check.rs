@@ -914,29 +914,24 @@ const ANNEX_POINTER: &str = "/annex/objects/";
 const NOT_FOR_AN_AGENT: &str =
     "is for the person who runs this machine: tell them, and do not install packages yourself";
 
-/// Whether two lists of stems hold different evidence. The order of the stems is not
-/// evidence, and neither are the dates: a recheck that finds the same output or the same
-/// quote moves `observed` and `expires` and confirms what the stem already said.
+/// Whether two lists of stems hold different evidence. See [`state::evidence`].
 fn stems_differ(before: &[Stem], after: &[Stem]) -> bool {
-    fn evidence(stems: &[Stem]) -> Vec<Stem> {
-        let mut stems: Vec<Stem> = stems
-            .iter()
-            .map(|stem| {
-                let mut stem = stem.clone();
-                stem.fields.remove("observed");
-                stem.fields.remove("expires");
-                stem
-            })
-            .collect();
-        stems.sort();
-        stems
-    }
-    evidence(before) != evidence(after)
+    state::evidence(before) != state::evidence(after)
 }
 
-/// Records whose stems differ from `base` while `confidence` and `assessed` are the same,
-/// so nothing shows that the writer judged the confidence against the new stems. Adding
-/// `assessed` to a record that had none is a change.
+/// Whether the record `now` holds a judgment of the stems it has: the digest that
+/// `epistem assess` wrote matches them. A date cannot show this for a record that was
+/// judged, changed, and judged again within one day.
+fn judged_as_it_is(now: &record::Record) -> bool {
+    now.judged
+        .as_deref()
+        .is_some_and(|judged| judged == state::evidence_digest(&now.stems))
+}
+
+/// Records whose stems differ from `base` while `confidence` and `assessed` are the same
+/// and `judged` does not match the stems, so nothing shows that the writer judged the
+/// confidence against the new stems. Adding `assessed` to a record that had none is a
+/// change.
 fn confidence(
     root: &Path,
     files: &[RecordFile],
@@ -971,6 +966,7 @@ fn confidence(
             && before.record.confidence == Some(confidence)
             && before.record.assessed == now.assessed
             && stems_differ(&before.record.stems, &now.stems)
+            && !judged_as_it_is(now)
         {
             findings.push(Finding::error(
                 CONFIDENCE_UNCHANGED,
@@ -1336,6 +1332,162 @@ mod tests {
             b"# no front matter\n",
         )];
         assert_eq!(index_block(&files, ""), []);
+    }
+
+    /// The text of the record `r` with one `command` stem that printed `output` on the
+    /// day `observed`, and with `assessed` when a day is given.
+    fn judged_text(output: &str, observed: &str, assessed: Option<&str>) -> String {
+        let assessed = assessed.map_or_else(String::new, |day| format!("assessed = \"{day}\"\n"));
+        format!(
+            "+++\nid = \"r\"\ntopic = \"t\"\nconfidence = \"low\"\n{assessed}recheck = \"c\"\n\n[[stem]]\nprovenance = \"command\"\nrun = \"x\"\noutput = \"{output}\"\nobserved = \"{observed}\"\nexpires = \"2026-12-31\"\n+++\n\nA claim.\n"
+        )
+    }
+
+    /// Commits everything in the repository of `store`.
+    fn commit(store: &Store) {
+        for args in [
+            &["add", "--all"][..],
+            // Allowed to be empty: an assessment can leave the record as it was.
+            &["commit", "--quiet", "--allow-empty", "--message", "store"],
+        ] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(store.root())
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+    }
+
+    /// A repository whose one commit holds `text` as the record `r`.
+    fn committed(text: &str) -> (tempfile::TempDir, Store) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let status = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(&root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::create_dir(root.join(STORE_DIR)).unwrap();
+        let store = Store::at(root);
+        rewrite(&store, text);
+        commit(&store);
+        (temp, store)
+    }
+
+    fn read(store: &Store) -> String {
+        std::fs::read_to_string(store.root().join("epistem/r.md")).unwrap()
+    }
+
+    /// Replaces the record `r` in the work tree.
+    fn rewrite(store: &Store, text: &str) {
+        std::fs::write(store.root().join("epistem/r.md"), text).unwrap();
+    }
+
+    /// Changes the output that the stem of the record `r` holds, and nothing else.
+    fn change_output(store: &Store, from: &str, to: &str) {
+        let old = format!("output = \"{from}\"");
+        let text = read(store);
+        assert!(text.contains(&old), "{text}");
+        rewrite(store, &text.replace(&old, &format!("output = \"{to}\"")));
+    }
+
+    const NONE: [&str; 0] = [];
+
+    /// Runs `epistem assess r` on the day `today`.
+    fn assess_on(store: &Store, today: Date) {
+        crate::assess::assess(store, "r", None, today, &mut Vec::new()).unwrap();
+    }
+
+    /// The check names of the findings of the confidence check against `HEAD`.
+    fn unjudged(store: &Store) -> Vec<&'static str> {
+        let files = store.load().unwrap();
+        confidence(store.root(), &files, None, false)
+            .unwrap()
+            .iter()
+            .map(|finding| finding.check)
+            .collect()
+    }
+
+    #[test]
+    fn stems_changed_and_assessed_again_on_the_same_day_pass() {
+        // The commit holds a judgment dated today, written by hand.
+        let (_temp, store) = committed(&judged_text("50", "2026-11-14", Some("2026-11-14")));
+        change_output(&store, "50", "80");
+        assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED]);
+        assess_on(&store, TODAY);
+        assert_eq!(unjudged(&store), NONE);
+
+        // The commit holds what `assess` wrote today, and the stems change after it.
+        commit(&store);
+        change_output(&store, "80", "90");
+        assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED]);
+        assess_on(&store, TODAY);
+        assert_eq!(unjudged(&store), NONE);
+    }
+
+    #[test]
+    fn stems_changed_on_the_same_day_without_a_new_assessment_fail() {
+        let (_temp, store) = committed(&judged_text("50", "2026-11-14", Some("2026-11-14")));
+        // What `assess` wrote for the stems it judged says nothing about other stems.
+        assess_on(&store, TODAY);
+        change_output(&store, "50", "80");
+        assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED]);
+        // The same after a commit, and after an assessment that a change follows.
+        commit(&store);
+        change_output(&store, "80", "90");
+        assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED]);
+        assess_on(&store, TODAY);
+        change_output(&store, "90", "95");
+        assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED]);
+    }
+
+    #[test]
+    fn a_change_of_only_observed_and_expires_is_not_a_change_to_judge() {
+        let (_temp, store) = committed(&judged_text("50", "2026-11-01", Some("2026-11-14")));
+        let rechecked = judged_text("50", "2026-11-14", Some("2026-11-14"))
+            .replace("expires = \"2026-12-31\"", "expires = \"2027-01-31\"");
+        rewrite(&store, &rechecked);
+        assert_eq!(unjudged(&store), NONE);
+        // An assessment before the dates moved still stands after they did.
+        rewrite(&store, &judged_text("50", "2026-11-01", Some("2026-11-14")));
+        assess_on(&store, TODAY);
+        commit(&store);
+        let judged = read(&store);
+        rewrite(
+            &store,
+            &judged.replace("observed = \"2026-11-01\"", "observed = \"2026-11-14\""),
+        );
+        assert_eq!(unjudged(&store), NONE);
+    }
+
+    #[test]
+    fn a_judgment_on_another_day_passes_and_none_fails_as_before() {
+        // The commit holds a judgment of two weeks ago, or none.
+        for base in [Some("2026-11-01"), None] {
+            let (_temp, store) = committed(&judged_text("50", "2026-11-01", base));
+            rewrite(&store, &judged_text("80", "2026-11-01", base));
+            assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED], "{base:?}");
+            // A later date, written by hand or by `assess`, is a judgment.
+            rewrite(&store, &judged_text("80", "2026-11-01", Some("2026-11-14")));
+            assert_eq!(unjudged(&store), NONE, "{base:?}");
+            rewrite(&store, &judged_text("80", "2026-11-01", base));
+            assess_on(&store, TODAY);
+            assert_eq!(unjudged(&store), NONE, "{base:?}");
+            // So is another confidence.
+            let other = judged_text("80", "2026-11-01", base)
+                .replace("confidence = \"low\"", "confidence = \"medium\"");
+            rewrite(&store, &other);
+            assert_eq!(unjudged(&store), NONE, "{base:?}");
+        }
     }
 
     #[test]

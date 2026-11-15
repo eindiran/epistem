@@ -24,7 +24,7 @@ epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.
 | `premise-missing` | A `record` stem names a record that does not exist | Error |
 | `stem-expired` | A stem is past its `expires` date | Warning |
 | `document-copy` | A `document` stem has a `url` that ends in `.pdf` and no `artifact` | Warning, `Proposed` |
-| `confidence-unchanged` | A record's stems changed and neither its `confidence` nor its `assessed` did | Error, `Decided` |
+| `confidence-unchanged` | A record's stems changed, neither its `confidence` nor its `assessed` did, and its `judged` does not match them | Error, `Decided` |
 | `confidence-outdated` | `assessed` is before the `observed` of a stem | Error |
 | `index-block` | The `AGENTS.md` block differs from what `epistem index` would write | Error |
 | `budget` | The store, a record, or a topic is over its limit | Error |

@@ -95,8 +95,9 @@ enum Command {
     },
     /// Record that the confidence was judged against the stems today
     ///
-    /// Sets `assessed` to today. This is what `epistem check` asks for after a record's
-    /// stems changed.
+    /// Sets `assessed` to today and `judged` to a digest of the stems, so that a second
+    /// judgment on one day shows. This is what `epistem check` asks for after a
+    /// record's stems changed.
     Assess {
         /// The record id
         id: String,

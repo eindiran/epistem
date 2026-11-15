@@ -2005,13 +2005,6 @@ fn judge_again(id: &str) -> String {
     )
 }
 
-/// The line that follows a recheck that recorded other evidence than the stem held.
-fn read_the_claim_again(id: &str) -> String {
-    format!(
-        "The claim in the body of epistem/{id}.md was written for the old evidence: read it again and correct it if it no longer holds.\n"
-    )
-}
-
 #[test]
 fn a_source_stem_is_added_by_quoting_lines_of_the_file() {
     let repo = Repo::new();
@@ -2328,7 +2321,7 @@ fn a_recheck_that_finds_other_output_changes_nothing_until_it_is_accepted() {
     assert!(
         accepted.stdout.ends_with(&format!(
             "`observed` is now 2026-11-14 and `expires` 2026-12-29\n{}{}",
-            read_the_claim_again("batch-limit"),
+            check_the_claim("batch-limit"),
             judge_again("batch-limit")
         )),
         "{accepted:?}"
@@ -2403,7 +2396,7 @@ fn a_source_stem_is_rechecked_against_its_file_and_quoted_again_from_lines() {
         requoted.stdout,
         format!(
             "stem 1 (source): the quote is replaced\n- MAX_BATCH = 50\n+ MAX_BATCH = 80\n{}{}",
-            read_the_claim_again("batch-limit"),
+            check_the_claim("batch-limit"),
             judge_again("batch-limit")
         )
     );
@@ -2503,6 +2496,8 @@ fn assess_dates_the_judgment_and_can_change_the_confidence() {
     repo.ok(&["init"]);
     repo.record("batch-limit", "");
     let before = repo.read("epistem/batch-limit.md");
+    // The digest of a record with no stems: the start of the SHA-256 of nothing.
+    let judged = "judged = \"e3b0c44298fc1c14\"\n";
 
     assert_eq!(
         repo.ok(&["assess", "batch-limit"]).stdout,
@@ -2512,9 +2507,9 @@ fn assess_dates_the_judgment_and_can_change_the_confidence() {
         repo.read("epistem/batch-limit.md"),
         before.replace(
             "confidence = \"medium\"\n",
-            "confidence = \"medium\"\nassessed = \"2026-11-14\"\n"
+            &format!("confidence = \"medium\"\nassessed = \"2026-11-14\"\n{judged}")
         ),
-        "only the new line differs"
+        "only the two new lines differ"
     );
 
     // A later day replaces the date where it stands.
@@ -2528,7 +2523,7 @@ fn assess_dates_the_judgment_and_can_change_the_confidence() {
         repo.read("epistem/batch-limit.md"),
         before.replace(
             "confidence = \"medium\"\n",
-            "confidence = \"high\"\nassessed = \"2026-11-20\"\n"
+            &format!("confidence = \"high\"\nassessed = \"2026-11-20\"\n{judged}")
         )
     );
     let absent = repo.epistem(&["assess", "absent"]);
@@ -4364,4 +4359,126 @@ fn a_stem_cites_an_artifact_that_another_record_holds() {
         missing.stderr.contains("no record `nowhere`"),
         "{missing:?}"
     );
+}
+
+#[test]
+fn a_record_judged_today_is_judged_again_today_after_its_stems_change() {
+    let (repo, _) = committed_store();
+    let add = |output: &str| {
+        repo.ok(&[
+            "stem",
+            "add",
+            "batch-limit",
+            "command",
+            "run=paylane limits --all",
+            &format!("output={output}"),
+        ]);
+    };
+    // The first judgment of the day, and a commit that holds it.
+    add("window: 10");
+    repo.ok(&["assess", "batch-limit"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    repo.commit_all("judge the record");
+
+    // The stems change later that day. The date of a second judgment is the same.
+    add("retries: 3");
+    assert_eq!(repo.epistem(&["check"]).checks(), ["confidence-unchanged"]);
+    let again = repo.ok(&["assess", "batch-limit"]);
+    assert_eq!(
+        again.stdout,
+        "epistem/batch-limit.md: `confidence` stays `medium`, `assessed` is 2026-11-14\n"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    repo.git(&["add", "--all"]);
+    assert_eq!(
+        repo.ok(&["check", "--staged"]).stdout,
+        "0 errors, 0 warnings\n"
+    );
+
+    // That judgment covers the stems it was made on, and no later ones.
+    add("burst: 5");
+    assert_eq!(repo.epistem(&["check"]).checks(), ["confidence-unchanged"]);
+}
+
+/// The line that follows a recheck that recorded other evidence than the stem held.
+fn check_the_claim(id: &str) -> String {
+    format!(
+        "Check that the claim in the body of epistem/{id}.md still holds with this evidence, and correct it if it does not.\n"
+    )
+}
+
+#[test]
+fn a_quote_that_only_gained_a_link_is_said_to_differ_only_in_links() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.write(
+        "docs/parts.md",
+        "| Part | Role |\n| --- | --- |\n| U4 | 3.3 V regulator |\n",
+    );
+    repo.record(
+        "regulator",
+        &source_stem("docs/parts.md", "| U4 | 3.3 V regulator |"),
+    );
+    repo.commit_all("add the record");
+
+    repo.write(
+        "docs/parts.md",
+        "| Part | Role |\n| --- | --- |\n| [U4](parts/u4.md) | 3.3 V regulator |\n",
+    );
+    let requoted = repo.ok(&["stem", "refresh", "regulator", "lines=3"]);
+    assert_eq!(
+        requoted.stdout,
+        format!(
+            "stem 1 (source): the quote is replaced\n\
+             - | U4 | 3.3 V regulator |\n\
+             + | [U4](parts/u4.md) | 3.3 V regulator |\n\
+             stem 1 (source): the two differ only in Markdown links\n{}{}",
+            check_the_claim("regulator"),
+            judge_again("regulator")
+        )
+    );
+
+    // A word that changed is more than a link.
+    repo.write(
+        "docs/parts.md",
+        "| Part | Role |\n| --- | --- |\n| [U4](parts/u4.md) | 5 V regulator |\n",
+    );
+    let changed = repo.ok(&["stem", "refresh", "regulator", "lines=3"]);
+    assert!(
+        !changed.stdout.contains("only in Markdown links"),
+        "{changed:?}"
+    );
+    assert!(
+        changed.stdout.contains(&check_the_claim("regulator")),
+        "{changed:?}"
+    );
+}
+
+#[test]
+fn a_refresh_asks_for_a_judgment_only_where_the_check_would() {
+    // No commit holds the record, so the check compares its stems with nothing.
+    let repo = store_with_r();
+    repo.ok(&["stem", "add", "r", "command", "run=x", "output=one"]);
+    let accepted = repo.epistem_fed(&repo.root, &["stem", "refresh", "r", "--accept"], "two\n");
+    assert_eq!(accepted.code, 0, "{accepted:?}");
+    assert_eq!(
+        accepted.stdout,
+        format!(
+            "stem 1 (command): the output differs from the record\n- one\n+ two\n\
+             `observed` is now 2026-11-14 and `expires` 2026-12-14\n{}",
+            check_the_claim("r")
+        )
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    // Once a commit holds it, other output is a change that the check reports.
+    repo.commit_all("store");
+    let accepted = repo.epistem_fed(&repo.root, &["stem", "refresh", "r", "--accept"], "three\n");
+    assert!(
+        accepted
+            .stdout
+            .ends_with(&format!("{}{}", check_the_claim("r"), judge_again("r"))),
+        "{accepted:?}"
+    );
+    assert_eq!(repo.epistem(&["check"]).checks(), ["confidence-unchanged"]);
 }
