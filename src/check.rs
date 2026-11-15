@@ -10,7 +10,8 @@ use jiff::civil::Date;
 use serde::Serialize;
 
 use crate::annex::{self, Availability};
-use crate::budget::{MAX_RECORD_BYTES, MAX_RECORDS, MAX_TOPIC_CHARS};
+use crate::budget::{MAX_RECORD_BYTES, MAX_TOPIC_CHARS};
+use crate::config;
 use crate::date;
 use crate::docs::{self, Exempt};
 use crate::error::Error;
@@ -163,6 +164,8 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
         });
     }
     let mut files = content.load()?;
+    // The config the commit holds, for a staged run.
+    let settings = config::load(content)?;
     let mut findings = Vec::new();
     if let Some(snapshot) = &snapshot {
         findings.extend(misnamed(snapshot, &mut files));
@@ -191,6 +194,7 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     } else {
         index_block(&files, &agents)
     });
+    findings.extend(index_size(&files, settings.max_index_lines));
     findings.extend(temporary_files(repo, staged)?);
     findings.extend(artifacts(repo.root(), &tracked, &files)?);
     findings.extend(confidence(repo.root(), &files, base, staged)?);
@@ -662,18 +666,30 @@ fn secret_scan(files: &[RecordFile]) -> Vec<Finding> {
         .collect()
 }
 
+/// The block that `epistem index` would write, when it has more lines than `max`. A
+/// warning: the limit is not measured, and a long index does not make a record wrong.
+fn index_size(files: &[RecordFile], max: usize) -> Vec<Finding> {
+    // A record without a usable topic has a finding of its own, and no block can be
+    // generated to count until it is fixed.
+    let Ok(lines) = index::lines(files) else {
+        return Vec::new();
+    };
+    let count = index::render(&lines).lines().count();
+    if count <= max {
+        return Vec::new();
+    }
+    vec![Finding::warning(
+        BUDGET,
+        AGENTS_FILE,
+        format!(
+            "the epistem block is {count} lines, over the limit of {max}: delete or merge records that are no longer needed, or set a higher `index_lines` under `[budget]` in `{STORE_DIR}/{}`",
+            config::CONFIG_FILE
+        ),
+    )]
+}
+
 fn budget(files: &[RecordFile]) -> Vec<Finding> {
     let mut findings = Vec::new();
-    if files.len() > MAX_RECORDS {
-        findings.push(Finding::error(
-            BUDGET,
-            STORE_DIR,
-            format!(
-                "the store has {} records, over the limit of {MAX_RECORDS}: merge or delete records",
-                files.len()
-            ),
-        ));
-    }
     for file in files {
         if file.size_bytes > MAX_RECORD_BYTES {
             findings.push(Finding::error(
@@ -1247,16 +1263,27 @@ mod tests {
     }
 
     #[test]
-    fn the_record_count_limit_is_enforced() {
-        let at_limit: Vec<RecordFile> = (0..MAX_RECORDS).map(|n| plain(&format!("r{n}"))).collect();
-        assert_eq!(budget(&at_limit), []);
-        let over: Vec<RecordFile> = (0..=MAX_RECORDS).map(|n| plain(&format!("r{n}"))).collect();
-        assert_eq!(
-            summary(&budget(&over)),
-            [
-                "epistem: error: the store has 41 records, over the limit of 40: merge or delete records [budget]"
-            ]
+    fn the_block_is_a_warning_past_its_line_limit_and_the_count_is_not_limited() {
+        let many: Vec<RecordFile> = (0..300).map(|n| plain(&format!("r{n}"))).collect();
+        assert_eq!(budget(&many), []);
+        let lines = index::render(&index::lines(&many).unwrap()).lines().count();
+        assert_eq!(index_size(&many, lines), []);
+        let over = index_size(&many, lines - 1);
+        assert_eq!(over.len(), 1);
+        assert_eq!(over[0].severity, Severity::Warning);
+        assert!(
+            over[0].message.starts_with(&format!(
+                "the epistem block is {lines} lines, over the limit of {}: ",
+                lines - 1
+            )),
+            "{over:?}"
         );
+        // No block can be generated while a record has no topic.
+        let broken = [RecordFile::from_bytes(
+            "broken".to_owned(),
+            b"# no front matter\n",
+        )];
+        assert_eq!(index_size(&broken, 1), []);
     }
 
     #[test]

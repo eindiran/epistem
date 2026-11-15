@@ -29,6 +29,7 @@ on what it covers.
 - `epistem/eval-write-gate.md`: what the write gate sentence did in the eval, before it was reworded
 - `epistem/eval-write-invitation.md`: whether agents add notes without being asked to
 - `epistem/gemini-hook-contract.md`: how a Gemini CLI hook gets its message to the model
+- `epistem/index-size-limit.md`: whether 250 lines is a good limit for the epistem block in AGENTS.md
 - `epistem/live-run-command-stem-expiry.md`: how command stems written in one session expire
 - `epistem/live-run-doc-split.md`: why doc-size offers an exemption and advises against splitting a doc
 - `epistem/live-run-nudge-hook-coverage.md`: when the epistem-nudge hook added context in two live runs

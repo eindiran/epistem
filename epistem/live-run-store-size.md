@@ -2,6 +2,8 @@
 id = "live-run-store-size"
 topic = "how many records a first pass over a repository's docs produced"
 confidence = "high"
+assessed = "2026-11-15"
+judged = "269839e81ece7feb"
 recheck = "Count the records in each store after its first pass."
 
 [[stem]]
@@ -23,7 +25,12 @@ expires = "2027-11-15"
 [[stem]]
 provenance = "source"
 path = "src/budget.rs"
-quote = "pub(crate) const MAX_RECORDS: usize = 40;"
+quote = '''
+/// Lines of the epistem block in `AGENTS.md`, markers included, past which the check
+/// warns. `index_lines` under `[budget]` in `epistem/config.toml` replaces it. Not
+/// measured: epistem/index-size-limit.md
+pub(crate) const DEFAULT_MAX_INDEX_LINES: usize = 250;
+'''
 
 [[stem]]
 provenance = "record"
@@ -31,10 +38,10 @@ id = "survey-store-size"
 +++
 
 One session's pass over a repository's docs and comments filled most of the 40-record
-budget: 25 records in this repository, and 33 in a firmware and hardware repository,
-which reached 35 after its stored documents were added. Neither pass recorded every
-finding: survey tables, scaffold text, and one-line comments about tool behavior were
-left where they were.
+budget that the store then had: 25 records in this repository, and 33 in a firmware and
+hardware repository, which reached 35 after its stored documents were added. Neither
+pass recorded every finding: survey tables, scaffold text, and one-line comments about
+tool behavior were left where they were. The record count limit was removed for this
+reason, and the check warns about the length of the index block instead.
 
-High for the counts, which each session reported from its store. Whether the budget
-should change is not settled by them.
+High for the counts, which each session reported from its store.

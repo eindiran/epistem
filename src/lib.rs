@@ -9,6 +9,7 @@ mod assess;
 mod budget;
 mod check;
 mod cli;
+mod config;
 mod date;
 mod docs;
 mod edit;

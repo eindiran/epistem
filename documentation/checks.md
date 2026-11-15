@@ -27,7 +27,7 @@ epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.
 | `confidence-unchanged` | A record's stems changed, neither its `confidence` nor its `assessed` did, and its `judged` does not match them | Error, `Decided` |
 | `confidence-outdated` | `assessed` is before the `observed` of a stem | Error |
 | `index-block` | The `AGENTS.md` block differs from what `epistem index` would write | Error |
-| `budget` | The store, a record, or a topic is over its limit | Error |
+| `budget` | A record or a topic is over its limit. As a warning: the epistem block is over its line limit (`Proposed`) | Error |
 | `secret` | A record contains something that looks like a secret | Error |
 | `temporary-file` | A `.epistem-*.tmp` file that a stopped command left beside `AGENTS.md` or in the store | Warning, error when staged |
 | `annex-version` | git-annex is missing or older than the minimum, in a store that has artifacts | Error, `Decided` |
@@ -53,9 +53,14 @@ epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.
 `epistem check` enforces these, and the block does not state them. The numbers are
 placeholders (`epistem/survey-store-size.md`).
 
-- At most 40 records in a store
 - At most 4096 bytes per record file
 - At most 80 characters in a `topic`, not counting the rest of its index line
+- A warning when the epistem block in `AGENTS.md` is over 250 lines, markers included
+  (`Proposed`). The number of records has no limit. The 250 is not measured
+  (`epistem/index-size-limit.md`) and is to be evaluated as stores grow.
+- `index_lines` under `[budget]` in `epistem/config.toml` replaces the 250. The file is
+  optional and committed with the store; a staged run reads the staged one. A key or
+  value that is not a setting stops the check with exit code 2.
 
 ## Docs
 

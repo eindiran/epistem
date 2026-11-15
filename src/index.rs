@@ -267,7 +267,7 @@ mod tests {
     fn the_block_does_not_state_the_budget() {
         let block = render(&sample_lines());
         let limits = [
-            crate::budget::MAX_RECORDS,
+            crate::budget::DEFAULT_MAX_INDEX_LINES,
             crate::budget::MAX_RECORD_BYTES,
             crate::budget::MAX_TOPIC_CHARS,
         ];

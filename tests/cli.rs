@@ -3045,19 +3045,33 @@ fn a_write_that_would_fail_the_check_is_refused() {
     assert_eq!(repo.epistem(&["check"]).code, 1);
 }
 
-#[test]
-fn a_record_past_the_limit_of_the_store_is_refused() {
-    let repo = store_with_r();
-    for number in 1..40 {
+/// Writes `count` records with no stems, `filler-1` and on, and regenerates the block.
+fn fillers(repo: &Repo, count: usize) {
+    for number in 1..=count {
         let id = format!("filler-{number}");
         repo.write(&format!("epistem/{id}.md"), &record_text(&id, "low", ""));
     }
     repo.ok(&["index"]);
-    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
 
-    let run = repo.epistem(&[
+/// The number of lines of the epistem block in `AGENTS.md`, markers included.
+fn block_lines(repo: &Repo) -> usize {
+    let agents = repo.read("AGENTS.md");
+    let start = agents.find("<!-- epistem:begin -->").unwrap();
+    agents[start..].lines().count()
+}
+
+/// What a `budget` warning about the block says after the line counts.
+const INDEX_ADVICE: &str = "delete or merge records that are no longer needed, or set a higher `index_lines` under `[budget]` in `epistem/config.toml` [budget]";
+
+#[test]
+fn a_store_has_no_record_limit_and_a_long_block_is_a_warning() {
+    let repo = store_with_r();
+    fillers(&repo, 40);
+    // The 42nd record is written like any other.
+    repo.ok(&[
         "new",
-        "one-too-many",
+        "one-more",
         "--topic",
         "t",
         "--confidence",
@@ -3067,14 +3081,92 @@ fn a_record_past_the_limit_of_the_store_is_refused() {
         "--claim",
         "C.",
     ]);
-    assert_eq!(run.code, 2, "{run:?}");
-    assert!(
-        run.stderr
-            .contains("the store has 41 records, over the limit of 40"),
-        "{run:?}"
-    );
-    assert!(!repo.root.join("epistem/one-too-many.md").exists());
     assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    // Past 250 lines of the block, the default, the check warns and passes.
+    fillers(&repo, 240);
+    let lines = block_lines(&repo);
+    assert!(lines > 250, "{lines}");
+    let long = repo.ok(&["check"]);
+    assert_eq!(
+        long.stdout,
+        format!(
+            "AGENTS.md: warning: the epistem block is {lines} lines, over the limit of 250: {INDEX_ADVICE}\n\
+             0 errors, 1 warning\n"
+        )
+    );
+    assert_eq!(repo.epistem(&["check", "--strict"]).code, 1);
+    // A writing command is not refused over it.
+    repo.ok(&[
+        "new",
+        "after-the-limit",
+        "--topic",
+        "t",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+}
+
+#[test]
+fn a_committed_config_sets_the_limit_of_the_block() {
+    let repo = store_with_r();
+    fillers(&repo, 10);
+    let lines = block_lines(&repo);
+
+    repo.write("epistem/config.toml", "[budget]\nindex_lines = 20\n");
+    let lower = repo.ok(&["check"]);
+    assert_eq!(
+        lower.stdout,
+        format!(
+            "AGENTS.md: warning: the epistem block is {lines} lines, over the limit of 20: {INDEX_ADVICE}\n\
+             0 errors, 1 warning\n"
+        )
+    );
+    repo.write(
+        "epistem/config.toml",
+        &format!("[budget]\nindex_lines = {lines}\n"),
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    // A staged run reads the config that the commit holds.
+    repo.git(&["add", "--all"]);
+    repo.write("epistem/config.toml", "[budget]\nindex_lines = 20\n");
+    assert_eq!(
+        repo.ok(&["check", "--staged"]).stdout,
+        "0 errors, 0 warnings\n"
+    );
+    assert_eq!(repo.ok(&["check"]).checks(), ["budget"]);
+
+    // A config that cannot be read stops the check, so that a typo does not pass.
+    for (config, message) in [
+        (
+            "[budget]\nindex_line = 20\n",
+            "unknown key `budget.index_line`",
+        ),
+        ("[budgets]\nindex_lines = 20\n", "unknown table `budgets`"),
+        (
+            "[budget]\nindex_lines = 0\n",
+            "`budget.index_lines` must be a whole number of at least 1",
+        ),
+        (
+            "[budget]\nindex_lines = \"20\"\n",
+            "`budget.index_lines` must be a whole number of at least 1",
+        ),
+        ("[budget\n", "not valid TOML"),
+    ] {
+        repo.write("epistem/config.toml", config);
+        let run = repo.epistem(&["check"]);
+        assert_eq!(run.code, 2, "{config}: {run:?}");
+        assert!(
+            run.stderr.starts_with("epistem: epistem/config.toml: ")
+                && run.stderr.contains(message),
+            "{config}: {run:?}"
+        );
+    }
 }
 
 #[test]

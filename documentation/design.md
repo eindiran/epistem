@@ -16,6 +16,7 @@ format or the checks.
 ├── AGENTS.md                      holds the generated epistem block
 └── epistem/
     ├── <record-id>.md             one record per file
+    ├── config.toml                optional settings (Proposed), see checks.md
     └── .artifacts/
         └── <record-id>/<file>     annexed, locked
 ```
