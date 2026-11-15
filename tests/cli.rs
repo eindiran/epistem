@@ -4581,3 +4581,61 @@ fn a_refresh_asks_for_a_judgment_only_where_the_check_would() {
     );
     assert_eq!(repo.epistem(&["check"]).checks(), ["confidence-unchanged"]);
 }
+
+#[test]
+fn review_lists_the_records_worth_a_second_look() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.write("src/limits.py", "MAX_BATCH = 50\nWINDOW = 10\n");
+    repo.write(
+        "src/worker.py",
+        "# The limit: epistem/batch-limit.md\nsend(batch)\n",
+    );
+    // Only tracked files are searched for pointers.
+    repo.git(&["add", "src"]);
+    let quote = |path: &str, text: &str| source_stem(path, text);
+    // Pointed to from code and supported, and a second record holds the same quote.
+    repo.record("batch-limit", &quote("src/limits.py", "MAX_BATCH = 50"));
+    repo.record("same-limit", &quote("src/limits.py", "MAX_BATCH = 50"));
+    // Cited by another record, and another quote of the same file: nothing to say.
+    repo.record("window", &quote("src/limits.py", "WINDOW = 10"));
+    repo.record(
+        "derived",
+        "\n[[stem]]\nprovenance = \"record\"\nid = \"window\"\n",
+    );
+    // A low guess that nothing names.
+    repo.write(
+        "epistem/guess.md",
+        &record_text("guess", "low", "").replace("topic of guess", "an unchecked guess"),
+    );
+    // Stale evidence.
+    repo.record("old-output", &command_stem("batch: 100", "2026-11-10"));
+    repo.ok(&["index"]);
+
+    let review = repo.ok(&["list", "--review"]);
+    assert_eq!(
+        review.stdout,
+        "guess  [hypothesis]  low  an unchecked guess\n\
+         \x20 - no stems: a hypothesis that has not been checked\n\
+         \x20 - low confidence\n\
+         \x20 - nothing names `epistem/guess.md`: no code, doc, or record points to it\n\
+         old-output  [needs-recheck]  medium  topic of old-output\n\
+         \x20 - needs a recheck: stem 1 (command): expired on 2026-11-10\n\
+         \x20 - nothing names `epistem/old-output.md`: no code, doc, or record points to it\n\
+         same-limit  [supported]  medium  topic of same-limit\n\
+         \x20 - nothing names `epistem/same-limit.md`: no code, doc, or record points to it\n\
+         \x20 - stem 1 (source) holds the same evidence as a stem of `batch-limit`: check that they are not one finding\n\
+         batch-limit  [supported]  medium  topic of batch-limit\n\
+         \x20 - stem 1 (source) holds the same evidence as a stem of `same-limit`: check that they are not one finding\n\
+         derived  [supported]  medium  topic of derived\n\
+         \x20 - nothing names `epistem/derived.md`: no code, doc, or record points to it\n\
+         Each line is a reason to read the record again, not a verdict. Delete or merge a record only after reading it.\n"
+    );
+
+    // A store where nothing stands out prints nothing.
+    let clean = Repo::new();
+    clean.ok(&["init"]);
+    assert_eq!(clean.ok(&["list", "--review"]).stdout, "");
+    let both = repo.epistem(&["list", "--review", "--state", "supported"]);
+    assert_eq!(both.code, 2, "{both:?}");
+}

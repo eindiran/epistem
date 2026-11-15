@@ -22,6 +22,7 @@ mod new;
 mod provenance;
 mod record;
 mod report;
+mod review;
 mod secrets;
 mod show;
 mod spelling;

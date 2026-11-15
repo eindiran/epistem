@@ -10,7 +10,7 @@ use crate::state::{self, Assessment, State};
 use crate::store::{RecordFile, STORE_DIR, Store};
 
 /// One line per record: id, state, confidence, topic.
-fn list_line(file: &RecordFile, assessment: &Assessment) -> String {
+pub(crate) fn list_line(file: &RecordFile, assessment: &Assessment) -> String {
     let record = file.record();
     let confidence = record
         .and_then(|record| record.confidence)

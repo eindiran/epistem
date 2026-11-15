@@ -21,6 +21,7 @@ use crate::new::{self, Draft};
 use crate::provenance::Provenance;
 use crate::record::Confidence;
 use crate::report::{self, Format, Report};
+use crate::review;
 use crate::show::{self, Filter};
 use crate::state::State;
 use crate::stem::{self, Refresh};
@@ -125,6 +126,11 @@ enum Command {
         /// artifact. Prints nothing when there are none
         #[arg(long, value_name = "PATH")]
         cites: Option<PathBuf>,
+        /// Only the records with a reason to read them again, each reason on a line of
+        /// its own: stale or unchecked evidence, low confidence, nothing that points to
+        /// the record, or a cited file that another record cites too. Changes nothing
+        #[arg(long, conflicts_with_all = ["state", "cites"])]
+        review: bool,
     },
     /// Add or remove the git pre-commit hook that checks each commit
     Hook {
@@ -331,7 +337,10 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
             writeln!(out, "{message}").map_err(Error::Output)?;
         }
         Command::Show { id } => show::show(&store, id, date::today()?, out)?,
-        Command::List { state, cites } => {
+        Command::List { review: true, .. } => {
+            review::review(&store, date::today()?, out)?;
+        }
+        Command::List { state, cites, .. } => {
             let filter = Filter {
                 state: *state,
                 cites: cites.as_deref().map(|path| cited_paths(&store, path)),
