@@ -2,11 +2,9 @@
 //! writer typed it.
 //!
 //! A value is replaced at the byte span the TOML parser reports for it, and a new field
-//! or stem is inserted as new lines. Nothing else is rewritten, so comments, the order of
-//! fields, and the writer's choice of string syntax stay. A layout these edits do not
-//! handle, such as stems written as inline tables, can give a wrong result, so
-//! [`Change::apply`] parses what it produced and refuses to return anything that does not
-//! hold what the caller meant to write.
+//! or stem is inserted as new lines. A layout these edits do not handle, such as stems
+//! written as inline tables, can give a wrong result, so [`apply`] parses what it produced
+//! and refuses to return anything that does not hold what the caller meant to write.
 
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -18,7 +16,6 @@ use crate::record::{self, FENCE, Parsed, Record};
 /// Which table of the front matter a field is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Table {
-    /// The record's own fields
     Record,
     /// The stem with this number, counted from 1
     Stem(usize),
@@ -79,13 +76,11 @@ fn render(text: &str, one_line: bool) -> String {
     }
 }
 
-/// TOML source text for the string `text` in a file with Unix line endings. See
-/// [`render`].
+/// [`render`] for a file with Unix line endings.
 pub(crate) fn string(text: &str) -> String {
     render(text, false)
 }
 
-/// A value to write into a record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Written {
     /// A string, written in the form that suits the text and the file.
@@ -108,7 +103,6 @@ pub(crate) fn line_ending(text: &str) -> &'static str {
     if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
-/// The fields of `table` in a parsed front matter.
 fn fields<'a, 'i>(root: &'a DeTable<'i>, table: Table) -> Result<&'a DeTable<'i>, String> {
     let Table::Stem(number) = table else {
         return Ok(root);
@@ -137,7 +131,6 @@ fn line_end(text: &str, position: usize) -> usize {
         .map_or(text.len(), |offset| position + offset + 1)
 }
 
-/// The front matter of `text` and its byte range.
 fn front_matter(text: &str) -> Result<(Range<usize>, &str), String> {
     let range = record::front_matter(text)?;
     Ok((range.clone(), &text[range]))
@@ -192,8 +185,7 @@ fn set(
     ))
 }
 
-/// `text` with a stem appended to the front matter. `fields` are the stem's field names
-/// and values, in the order to write them.
+/// `fields` are the stem's field names and values, in the order to write them.
 fn append_stem(text: &str, fields: &[(String, Written)]) -> Result<String, String> {
     let eol = line_ending(text);
     let (range, front) = front_matter(text)?;
@@ -214,7 +206,6 @@ fn append_stem(text: &str, fields: &[(String, Written)]) -> Result<String, Strin
     ))
 }
 
-/// One edit to a record file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
     /// Set a field. `after` names the record field that a new record field is written
@@ -225,12 +216,10 @@ pub(crate) enum Change {
         value: Written,
         after: Option<&'static str>,
     },
-    /// Append a stem with these fields, in this order.
     AppendStem(Vec<(String, Written)>),
 }
 
 impl Change {
-    /// Sets the stem field `name` of stem `number` to the string `text`.
     pub(crate) fn stem_text(number: usize, name: &str, text: &str) -> Self {
         Self::Set {
             table: Table::Stem(number),
@@ -268,9 +257,7 @@ impl Change {
 ///
 /// `holds` says whether the edited record is what the caller meant to write. The edits
 /// work on the text, and a front matter laid out in a way they do not handle would
-/// otherwise be saved wrong.
-///
-/// Fails with a message when the file cannot be edited this way.
+/// otherwise be saved wrong. Fails with a message when the file cannot be edited this way.
 pub(crate) fn apply(
     text: &str,
     file_id: &str,

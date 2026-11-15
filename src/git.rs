@@ -5,7 +5,6 @@ use std::process::{Command, Stdio};
 
 use crate::error::Error;
 
-/// What a finished command printed and whether it succeeded.
 pub(crate) struct Output {
     pub(crate) success: bool,
     pub(crate) stdout: String,
@@ -17,7 +16,6 @@ pub(crate) fn describe(args: &[&str]) -> String {
     format!("git {}", args.join(" "))
 }
 
-/// Runs `git` with `args` in `dir` and the environment variables `variables` added.
 fn output(
     dir: &Path,
     args: &[&str],
@@ -36,12 +34,11 @@ fn output(
         })
 }
 
-/// Runs `git` with `args` in `dir`. Fails only when git cannot be started.
+/// Fails only when git cannot be started.
 pub(crate) fn run(dir: &Path, args: &[&str]) -> Result<Output, Error> {
     run_with(dir, args, &[])
 }
 
-/// Runs `git` with `args` in `dir` and the environment variables `variables` added.
 /// Fails only when git cannot be started.
 pub(crate) fn run_with(
     dir: &Path,
@@ -56,8 +53,7 @@ pub(crate) fn run_with(
     })
 }
 
-/// Runs `git` with `args` in `dir` and returns its standard output. Fails when the
-/// command exits with a failure.
+/// Returns standard output. Fails when the command exits with a failure.
 pub(crate) fn run_ok(dir: &Path, args: &[&str]) -> Result<String, Error> {
     let output = run(dir, args)?;
     if output.success {
@@ -70,7 +66,6 @@ pub(crate) fn run_ok(dir: &Path, args: &[&str]) -> Result<String, Error> {
     }
 }
 
-/// The root of the work tree that contains `dir`.
 pub(crate) fn toplevel(dir: &Path) -> Result<PathBuf, Error> {
     let args = ["rev-parse", "--show-toplevel"];
     // git's messages in English, whatever the user's locale, so that the one for a
@@ -227,7 +222,6 @@ fn nul_separated(stdout: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `rev` names a commit.
 pub(crate) fn is_commit(root: &Path, rev: &str) -> Result<bool, Error> {
     let spec = format!("{rev}^{{commit}}");
     Ok(run(root, &["rev-parse", "--verify", "--quiet", &spec])?.success)

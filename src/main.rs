@@ -1,7 +1,4 @@
 //! The `epistem` command-line tool. The logic is in the library crate.
-//!
-//! Exit codes: 0 on success, 1 when `epistem check` fails, 2 when a command could not be
-//! carried out. `epistem check --agent-hook` exits with 2 where it would exit with 1.
 
 use std::process::ExitCode;
 

@@ -45,6 +45,8 @@ pub struct Cli {
 enum Command {
     /// Create the store: the directory, git-annex setup, and the AGENTS.md block
     Init,
+    // No check enforces the two rules that the help of `new` and `stem add` states.
+    // See epistem/live-run-record-misuse.md
     /// Create a record and list it in AGENTS.md
     ///
     /// A record states one claim. A second finding gets a second record, with its own
@@ -339,7 +341,6 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `epistem new`: creates the record, lists it in the block, and says what comes next.
 /// `skeleton` says that the record was written with fields left empty.
 fn new_record(
     store: &Store,
@@ -376,8 +377,7 @@ fn new_record(
     writeln!(out, "{listed}\n{next}").map_err(Error::Output)
 }
 
-/// `epistem stem add` and `epistem stem refresh`. The exit code is 1 when a refresh
-/// found evidence that differs and recorded nothing.
+/// The exit code is 1 when a refresh found evidence that differs and recorded nothing.
 fn stem_command(
     store: &Store,
     command: &StemCommand,
@@ -476,7 +476,6 @@ fn cited_paths(store: &Store, path: &std::path::Path) -> Vec<String> {
     paths
 }
 
-/// What `epistem check` found on `store`.
 fn outcome(store: &Store, args: &CheckArgs) -> Result<check::Outcome, Error> {
     check::run(
         store,

@@ -8,10 +8,31 @@ correct the record, and say so in your final message.
 Records are in `epistem/`, one file per topic. Read a record before changing or relying
 on what it covers.
 
+- `epistem/agents-md-loading.md`: which layouts make Claude Code load AGENTS.md
 - `epistem/annex-auto-init.md`: when git-annex initializes a clone by itself, and what that writes
 - `epistem/annex-auto-init-linux.md`: whether git-annex initializes a clone the same way on Linux
 - `epistem/annex-auto-init-switches.md`: stopping git-annex from initializing a clone
+- `epistem/annex-c-locale.md`: git-annex and file names that are not ASCII under a non-UTF-8 locale
 - `epistem/annex-description-publication.md`: which pushes publish a clone's git-annex description
+- `epistem/annex-distro-packages.md`: which distributions package a git-annex older than the minimum
+- `epistem/annex-min-version.md`: why the minimum git-annex version is 10.20261026
+- `epistem/check-duration.md`: how long epistem check takes
+- `epistem/claude-code-hook-contract.md`: how a Claude Code hook gets its message to the model
+- `epistem/codex-hook-contract.md`: how a Codex CLI hook gets its message to the model
+- `epistem/eval-budget-in-block.md`: why the block does not state the size limits of the store
+- `epistem/eval-confidence-follows-source.md`: whether writer-assigned confidence tracks the evidence
+- `epistem/eval-confidence-left-unchanged.md`: whether an agent updates confidence when it rewrites the evidence
+- `epistem/eval-index-read.md`: whether agents read notes that the always-loaded text only lists
+- `epistem/eval-precedence-sentence.md`: what the precedence sentence did to stale-note following in the eval
+- `epistem/eval-write-gate.md`: what the write gate sentence in the block does
+- `epistem/eval-write-invitation.md`: whether agents add notes without being asked to
+- `epistem/gemini-hook-contract.md`: how a Gemini CLI hook gets its message to the model
+- `epistem/live-run-recheck-by-rewrite.md`: why the block names `epistem stem add` and `epistem stem refresh`
+- `epistem/live-run-record-misuse.md`: why the help states one claim per record and an exact `run`
+- `epistem/pre-commit-hook-order.md`: the order of `git annex init` and `pre-commit install`
+- `epistem/pre-commit-try-repo.md`: whether the pre-commit framework can build and run the epistem-check hook
+- `epistem/stop-hook-live-runs.md`: what Claude Code did with the check as its Stop hook
+- `epistem/survey-store-size.md`: why the store has a size budget
 
 Record what you learn while working on a task so that later agents do not have to
 rediscover it. Add a record only for a finding that took effort to establish, is not

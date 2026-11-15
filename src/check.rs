@@ -1,8 +1,5 @@
-//! `epistem check`: lints the store.
-//!
-//! Each check is a function from the loaded records to findings. The checks are those in
-//! the table under "CLI" in `documentation/design.md`. An error fails the run and a
-//! warning does not.
+//! `epistem check`: lints the store. Each check is a function from the loaded records to
+//! findings. The checks are listed under "Checks" in `documentation/design.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -28,7 +25,6 @@ use crate::store::{
     self, AGENTS_FILE, ARTIFACTS_DIR, RecordFile, STORE_DIR, Store, id_order, record_rel_path,
 };
 
-/// Whether a finding fails the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Severity {
@@ -45,7 +41,6 @@ impl fmt::Display for Severity {
     }
 }
 
-/// One problem found in the store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Finding {
     pub(crate) severity: Severity,
@@ -109,10 +104,8 @@ pub(crate) const CONFIDENCE_OUTDATED: &str = "confidence-outdated";
 pub(crate) const ARTIFACT_UNCITED: &str = "artifact-uncited";
 pub(crate) const TEMPORARY_FILE: &str = "temporary-file";
 
-/// The revision that stems are compared against when `--base` is not given.
 const DEFAULT_BASE: &str = "HEAD";
 
-/// What a run of the checks reads and compares against.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Options<'a> {
     pub(crate) today: Date,
@@ -124,7 +117,6 @@ pub(crate) struct Options<'a> {
     pub(crate) staged: bool,
 }
 
-/// What a run of the checks found.
 #[derive(Debug)]
 pub(crate) enum Outcome {
     /// The repository has no store: no store directory and no epistem block in
@@ -136,7 +128,6 @@ pub(crate) enum Outcome {
     Findings(Vec<Finding>),
 }
 
-/// Runs every check on the store of `repo`.
 pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     let Options {
         today,
@@ -193,8 +184,7 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
 }
 
 /// Adds the staged record files that the snapshot could not export, because their names
-/// are not UTF-8, to `files`, where the format check reports them as it does for such a
-/// file in the work tree. Returns the findings for those in a subdirectory, which are
+/// are not UTF-8, to `files`. Returns the findings for those in a subdirectory, which are
 /// not records.
 fn misnamed(snapshot: &Snapshot, files: &mut Vec<RecordFile>) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -243,11 +233,8 @@ fn content_findings(
 }
 
 /// The errors that the store would have with the records `after` and does not have with
-/// the records `before`, in the work tree of the repository at `root`.
-///
-/// A command that writes a record refuses when this is not empty, so that it never
-/// reports success and leaves a store that fails the check. An error that was there
-/// before is not the command's to refuse over.
+/// the records `before`. A command that writes a record refuses when this is not empty.
+/// An error that was there before is not the command's to refuse over.
 pub(crate) fn introduced(
     root: &Path,
     before: &[RecordFile],
@@ -439,7 +426,6 @@ fn premises(files: &[RecordFile]) -> Vec<Finding> {
         .collect()
 }
 
-/// Stems past their `expires` date.
 fn expiry(files: &[RecordFile], today: Date) -> Vec<Finding> {
     numbered(files)
         .filter_map(|(file, number, stem)| {
@@ -455,8 +441,7 @@ fn expiry(files: &[RecordFile], today: Date) -> Vec<Finding> {
         .collect()
 }
 
-/// Markdown files in a subdirectory of the store. They look like records and are not
-/// loaded, linted, or indexed.
+/// Markdown files in a subdirectory of the store, which are not loaded as records.
 fn misplaced(store: &Store) -> Result<Vec<Finding>, Error> {
     Ok(store.misplaced()?.into_iter().map(misplaced_file).collect())
 }
@@ -469,10 +454,8 @@ fn misplaced_file(path: String) -> Finding {
     )
 }
 
-/// Temporary files that a command left beside a record or beside `AGENTS.md` when it was
-/// stopped between writing the file and renaming it. In the work tree one is a warning,
-/// since a command that is running now has one for a moment. Staged, it would be part of
-/// the commit.
+/// A leftover temporary file is a warning in the work tree, since a command that is
+/// running now has one for a moment. Staged, it would be part of the commit.
 fn temporary_files(repo: &Store, staged: bool) -> Result<Vec<Finding>, Error> {
     if !staged {
         return Ok(repo
@@ -565,7 +548,6 @@ fn observations(files: &[RecordFile], today: Date) -> Vec<Finding> {
         .collect()
 }
 
-/// Text that looks like a credential, anywhere in a record file.
 fn secret_scan(files: &[RecordFile]) -> Vec<Finding> {
     files
         .iter()
@@ -581,7 +563,6 @@ fn secret_scan(files: &[RecordFile]) -> Vec<Finding> {
         .collect()
 }
 
-/// The limits in [`crate::budget`].
 fn budget(files: &[RecordFile]) -> Vec<Finding> {
     let mut findings = Vec::new();
     if files.len() > MAX_RECORDS {
@@ -641,11 +622,9 @@ fn index_block(files: &[RecordFile], agents: &str) -> Vec<Finding> {
 }
 
 /// [`index_block`] for a staged run, where `files` and `agents` are from the index and
-/// `repo` is the work tree.
-///
-/// The staged block and the staged records can differ because one was staged without
-/// the other. `epistem index` would then write the block that the work tree already has,
-/// so the finding names the file to stage.
+/// `repo` is the work tree. The two can differ because one was staged without the other.
+/// `epistem index` would then write the block that the work tree already has, so the
+/// finding names the file to stage.
 fn staged_index_block(
     files: &[RecordFile],
     agents: &str,
@@ -691,7 +670,6 @@ fn staged_index_block(
     Ok(vec![Finding::error(INDEX_BLOCK, AGENTS_FILE, message)])
 }
 
-/// A stem's citation of an artifact.
 struct Citation<'a> {
     file: &'a RecordFile,
     label: String,

@@ -23,7 +23,6 @@ pub(crate) const AGENTS_FILE: &str = "AGENTS.md";
 
 const RECORD_EXTENSION: &str = "md";
 
-/// The store of one repository.
 #[derive(Debug)]
 pub(crate) struct Store {
     root: PathBuf,
@@ -48,7 +47,6 @@ pub(crate) const LOCK_TIMEOUT_ENV: &str = "EPISTEM_LOCK_TIMEOUT";
 const LOCK_TIMEOUT_SECS: u64 = 30;
 /// How long a command waits before it says what it is waiting for.
 const LOCK_NOTICE: Duration = Duration::from_secs(2);
-/// The pause between two attempts to take the lock.
 const LOCK_POLL: Duration = Duration::from_millis(50);
 
 /// The longest wait for the lock, from the value of [`LOCK_TIMEOUT_ENV`].
@@ -153,7 +151,6 @@ pub(crate) fn replace_file(path: &Path, text: &str) -> Result<(), Error> {
 }
 
 impl Store {
-    /// The store of the repository whose root is `root`.
     pub(crate) fn at(root: PathBuf) -> Self {
         Self { root }
     }
@@ -165,7 +162,6 @@ impl Store {
         })
     }
 
-    /// The repository root.
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
@@ -192,12 +188,11 @@ impl Store {
         }
     }
 
-    /// Whether the store has a record `id`.
     pub(crate) fn has_record(&self, id: &str) -> bool {
         self.record_path(id).is_ok_and(|path| path.is_file())
     }
 
-    /// The text of the record `id`. Fails when there is no such record.
+    /// Fails when there is no such record.
     pub(crate) fn read(&self, id: &str) -> Result<String, Error> {
         let path = self.record_path(id)?;
         match fs::read_to_string(&path) {
@@ -368,7 +363,6 @@ pub(crate) fn record_id(path: &str) -> Option<&str> {
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
-/// Whether `path`, which is relative to the repository root, has the record extension.
 pub(crate) fn is_markdown(path: &str) -> bool {
     has_record_extension(Path::new(path))
 }
@@ -385,7 +379,6 @@ pub(crate) fn id_order(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// A record file as found on disk.
 #[derive(Debug, Clone)]
 pub(crate) struct RecordFile {
     /// The file name without its extension. This is the record's identity for the index

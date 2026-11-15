@@ -1,9 +1,7 @@
 //! The generated block in `AGENTS.md`: fixed guidance and one index line per record.
 //!
-//! The block's wording is in `agents_block.md` and nowhere else, so it can change
-//! without touching logic. Its last paragraph, the write gate, is provisional: in the
-//! eval it stopped agents from recording a finding that took one command to establish,
-//! and it has not been tested on a finding that took effort.
+//! The block's wording is in `agents_block.md` and nowhere else. What each sentence did in
+//! the eval is in the `eval-*` records in `epistem/`.
 
 use std::fs;
 use std::io;
@@ -14,9 +12,7 @@ use crate::store::{
     AGENTS_FILE, RecordFile, STORE_DIR, Store, record_id, record_rel_path, replace_file,
 };
 
-/// The line that opens the block.
 pub(crate) const BEGIN: &str = "<!-- epistem:begin -->";
-/// The line that closes the block.
 pub(crate) const END: &str = "<!-- epistem:end -->";
 
 const TEMPLATE: &str = include_str!("agents_block.md");
@@ -24,7 +20,6 @@ const DIR_PLACEHOLDER: &str = "{{dir}}";
 /// Stands on a line of its own in the template, followed by a blank line.
 const INDEX_PLACEHOLDER: &str = "{{index}}\n\n";
 
-/// The index line for a record.
 pub(crate) fn line(file_id: &str, topic: &str) -> String {
     format!("- `{}`: {topic}", record_rel_path(file_id))
 }
@@ -177,7 +172,6 @@ pub(crate) fn read_agents(store: &Store) -> Result<String, Error> {
     }
 }
 
-/// What rewriting the block did.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Unchanged,

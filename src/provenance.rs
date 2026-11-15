@@ -1,8 +1,5 @@
-//! The provenances a stem can have and the fields each one requires.
-//!
-//! This is the table under "Stems and provenance" in `documentation/design.md`. Field
-//! names and kinds are defined here so that the parser, `epistem new`, and the checks
-//! agree on them.
+//! The provenances a stem can have and the fields each one requires: the table under
+//! "Stems" in `documentation/design.md`.
 
 use std::fmt;
 

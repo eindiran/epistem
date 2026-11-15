@@ -5,7 +5,6 @@ use serde::Serialize;
 
 use crate::check::{Finding, Severity};
 
-/// The output format of `epistem check`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Format {
     /// One line per finding, then a line with the counts
@@ -14,7 +13,6 @@ pub(crate) enum Format {
     Json,
 }
 
-/// The findings of one run and how many of each severity there are.
 #[derive(Debug, Serialize)]
 pub(crate) struct Report<'a> {
     findings: &'a [Finding],

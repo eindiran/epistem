@@ -16,7 +16,6 @@ use crate::date;
 use crate::provenance::{FieldKind, Provenance, field_kind};
 use crate::store::{ARTIFACTS_DIR, STORE_DIR};
 
-/// The line that opens and closes the front matter.
 pub(crate) const FENCE: &str = "+++";
 
 const RECORD_FIELDS: [&str; 6] = ["id", "topic", "confidence", "assessed", "recheck", "stem"];
@@ -60,8 +59,6 @@ pub(crate) enum Value {
     Count(i64),
 }
 
-/// One piece of evidence for a claim.
-///
 /// `fields` holds only the fields that passed validation. A field that was present and
 /// invalid is reported as an [`Issue`] and left out.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -94,8 +91,6 @@ pub(crate) fn stem_label(number: usize, provenance: Option<Provenance>) -> Strin
     }
 }
 
-/// One claim, its stems, and a confidence.
-///
 /// A missing or invalid text field is an empty string and a missing or invalid
 /// `confidence` is `None`. Each such case has an [`Issue`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,14 +114,12 @@ pub(crate) enum Scope {
     Stem,
 }
 
-/// A problem with a record's content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Issue {
     pub(crate) scope: Scope,
     pub(crate) message: String,
 }
 
-/// A record and everything wrong with its content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Parsed {
     pub(crate) record: Record,
@@ -145,9 +138,7 @@ pub(crate) fn is_slug(text: &str) -> bool {
         })
 }
 
-/// Parses the record in `text`. `file_id` is the file name without `.md`, which the
-/// record's `id` has to equal.
-///
+/// `file_id` is the file name without `.md`, which the record's `id` has to equal.
 /// Fails with a message when the front matter fences are missing or the front matter is
 /// not valid TOML.
 pub(crate) fn parse(text: &str, file_id: &str) -> Result<Parsed, String> {
@@ -280,7 +271,6 @@ pub(crate) fn front_matter(text: &str) -> Result<Range<usize>, String> {
     fences(text).map(|(front, _)| front)
 }
 
-/// Splits a record into its front matter and the text after the closing fence.
 fn split(text: &str) -> Result<(&str, &str), String> {
     let (front, body_start) = fences(text)?;
     Ok((&text[front], &text[body_start..]))
@@ -423,7 +413,6 @@ fn not_a_date(name: &str) -> String {
     format!("`{name}` must be a date in YYYY-MM-DD form")
 }
 
-/// Validates one stem field against its kind.
 fn convert(kind: FieldKind, name: &str, value: &toml::Value) -> Result<Value, String> {
     match kind {
         FieldKind::Count => match value {
@@ -502,7 +491,8 @@ mod tests {
 
     const SHA: &str = "72ace137e39018f25a67e0290da3ec8f2319a75b1aea7cb9812c1128e0591942";
 
-    /// The example record in `documentation/design.md`, with a real digest in the key.
+    /// The example record in `documentation/design.md` with a `document` stem added and a
+    /// real digest in the key.
     fn spec_example() -> String {
         format!(
             r#"+++

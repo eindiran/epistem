@@ -8,9 +8,7 @@ use crate::error::Error;
 use crate::index::{self, Outcome};
 use crate::store::{AGENTS_FILE, STORE_DIR, Store};
 
-/// Creates the store directory, initializes git-annex, sets `annex.dotfiles`, and writes
-/// the block in `AGENTS.md`. Each step is skipped when it is already done, so running it
-/// again is safe.
+/// Each step is skipped when it is already done, so running it again is safe.
 pub(crate) fn init(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
     let root = store.root();
     annex::require(root)?;

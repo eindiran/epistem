@@ -1,8 +1,5 @@
-//! `epistem artifact add` and `epistem artifact get`.
-//!
-//! An artifact is stored as `epistem/.artifacts/<record-id>/<file>`, annexed and locked.
-//! A locked file whose content is absent is a dangling symbolic link and fails to open,
-//! where an unlocked one would be pointer text that reads like content.
+//! `epistem artifact add` and `epistem artifact get`. An artifact is stored as
+//! `epistem/.artifacts/<record-id>/<file>`, annexed and locked.
 
 use std::fs;
 use std::io::Write;
@@ -82,7 +79,6 @@ fn key_names(key: &str, bytes: &[u8]) -> bool {
     size.parse() == Ok(bytes.len()) && digest == sha256_hex(bytes)
 }
 
-/// Where `epistem artifact add` puts a file.
 struct Place {
     record_id: String,
     /// The artifact's path relative to the store directory, as a stem cites it.
@@ -94,8 +90,8 @@ struct Place {
     copied: bool,
 }
 
-/// Works out where the file at `source` goes. A file under the artifact directory stays
-/// where it is, and names its record by its directory.
+/// A file under the artifact directory stays where it is, and names its record by its
+/// directory.
 fn place(store: &Store, file: &Path, source: &Path, record: Option<&str>) -> Result<Place, Error> {
     let artifacts = artifacts_dir(store);
     let (record_id, name, copied) = if let Ok(inside) = source.strip_prefix(&artifacts) {
@@ -187,13 +183,9 @@ fn with_stem(store: &Store, id: &str, number: usize) -> Result<String, Error> {
     Ok(text)
 }
 
-/// Annexes `file` as an artifact of `record` and prints the `artifact` and `key` lines
-/// for a stem. With `stem_number`, also writes them into that stem of the record.
-///
-/// A file outside the store is copied in and the original is left where it is. A file
-/// already at `.artifacts/<record-id>/<file>` is annexed in place, and `record` may then
-/// be omitted. Adding the same content to the same place again changes nothing and
-/// prints the same lines.
+/// With `stem_number`, also writes the `artifact` and `key` lines into that stem.
+/// `record` may be omitted for a file already at `.artifacts/<record-id>/<file>`. Adding
+/// the same content to the same place again changes nothing and prints the same lines.
 pub(crate) fn add(
     store: &Store,
     file: &Path,
@@ -288,8 +280,6 @@ fn locate(store: &Store, path: &Path) -> Result<PathBuf, Error> {
     Err(invalid(format!("no artifact at {}", path.display())))
 }
 
-/// Fetches the content of the artifact at `path` from a git-annex remote and prints the
-/// file's absolute path.
 pub(crate) fn get(store: &Store, path: &Path, out: &mut dyn Write) -> Result<(), Error> {
     annex::require(store.root())?;
     let full = locate(store, path)?;

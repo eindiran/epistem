@@ -1,9 +1,8 @@
 //! `epistem hook install` and `epistem hook remove`: the git pre-commit hook.
 //!
-//! The hook file is a shell script that other tools write to as well, git-annex among
-//! them. epistem owns the lines between its two marker comments and leaves the rest of
-//! the file as it is. The block goes directly after the interpreter line, so that an
-//! `exit` or `exec` further down cannot skip it.
+//! Other tools write to the hook file as well, git-annex among them. epistem owns the
+//! lines between its two marker comments, which go directly after the interpreter line so
+//! that an `exit` or `exec` further down cannot skip them.
 
 use std::fs;
 use std::io::{self, Write};
@@ -15,8 +14,6 @@ use crate::store::Store;
 
 const BEGIN: &str = "# epistem:begin";
 const END: &str = "# epistem:end";
-/// What the hook runs. `--staged` makes the check read the index, which is what the
-/// commit records.
 const COMMAND: &str = "epistem check --staged";
 const INTERPRETER_LINE: &str = "#!/bin/sh";
 /// Interpreters whose scripts the block can be added to.
@@ -148,11 +145,8 @@ fn make_executable(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Adds the block to the repository's pre-commit hook, creating the hook file when there
-/// is none. Running it again changes nothing.
-///
-/// Fails when the file belongs to the pre-commit framework, is not a shell script, or is
-/// not executable, since git would not run it.
+/// Running it again changes nothing. Fails when the file belongs to the pre-commit
+/// framework, is not a shell script, or is not executable, since git would not run it.
 pub(crate) fn install(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
     let root = store.root();
     let path = git::git_path(root, "hooks/pre-commit")?;
@@ -192,8 +186,7 @@ pub(crate) fn install(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
     writeln!(out, "{message}").map_err(Error::Output)
 }
 
-/// Removes the block from the repository's pre-commit hook. A hook file that then holds
-/// only its interpreter line is deleted. Running it again changes nothing.
+/// A hook file that then holds only its interpreter line is deleted.
 pub(crate) fn remove(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
     let root = store.root();
     let path = git::git_path(root, "hooks/pre-commit")?;

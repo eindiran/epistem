@@ -58,7 +58,6 @@ const RECHECK_POINTER: &str = "`epistem show <id>` says how to recheck a record.
 /// Which records `epistem list` prints. An empty filter prints all of them.
 #[derive(Debug, Default)]
 pub(crate) struct Filter {
-    /// Only records in this state.
     pub(crate) state: Option<State>,
     /// Only records that cite one of these paths, each relative to the repository root
     /// or, for an artifact, to the store directory. `None` does not filter.
@@ -82,8 +81,6 @@ fn cites(file: &RecordFile, paths: &[String]) -> bool {
     })
 }
 
-/// Prints the records in the store that pass `filter`, one per line, and nothing when
-/// there are none.
 pub(crate) fn list(
     store: &Store,
     filter: &Filter,
@@ -109,7 +106,6 @@ pub(crate) fn list(
     Ok(())
 }
 
-/// Prints the record `id` with its state.
 pub(crate) fn show(store: &Store, id: &str, today: Date, out: &mut dyn Write) -> Result<(), Error> {
     // Every record is loaded, because a `record` stem's state depends on its premise.
     let files = store.load()?;

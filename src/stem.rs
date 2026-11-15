@@ -30,7 +30,6 @@ fn invalid(message: String) -> Error {
     Error::Invalid(message)
 }
 
-/// The record `id` as it is on disk.
 pub(crate) fn load(store: &Store, id: &str) -> Result<(String, Parsed), Error> {
     let text = store.read(id)?;
     let parsed = record::parse(&text, id).map_err(|message| Error::Record {
@@ -142,7 +141,6 @@ fn parse_pairs(pairs: &[String]) -> Result<(BTreeMap<String, String>, Option<Str
     Ok((fields, lines))
 }
 
-/// How the value of the stem field `name` is written.
 fn written(name: &str, value: &str) -> Written {
     match field_kind(name) {
         // A count is written bare. Anything else is left for the parser to reject.
@@ -275,12 +273,8 @@ fn in_writing_order(
     ordered
 }
 
-/// Adds a stem of `provenance` to the record `id` from `name=value` arguments.
-///
-/// `observed` defaults to `today` and `expires` to 30 days later, where the provenance
-/// requires them. For a `source` stem, `lines=` quotes lines of the file at `path` and
-/// `sha256=auto` computes its digest. For a `command` stem without `output=`, the output
-/// is read from `input`.
+/// Adds a stem of `provenance` to the record `id` from `name=value` arguments. For a
+/// `command` stem without `output=`, the output is read from `input`.
 ///
 /// Nothing is written when the stem would be invalid. The error lists every problem with
 /// it, in the words `epistem check` uses.
@@ -409,7 +403,6 @@ fn diff(old: &str, new: &str) -> Vec<String> {
     lines
 }
 
-/// What `epistem stem refresh` was asked to do.
 #[derive(Debug)]
 pub(crate) struct Refresh<'a> {
     pub(crate) id: &'a str,
@@ -418,7 +411,6 @@ pub(crate) struct Refresh<'a> {
     pub(crate) number: Option<usize>,
     /// Lines to quote again for a `source` stem, as `<n>` or `<n>-<m>`.
     pub(crate) lines: Option<&'a str>,
-    /// Record evidence that differs from what the stem holds.
     pub(crate) accept: bool,
 }
 
@@ -649,13 +641,10 @@ fn say_what_changed(
     Ok(())
 }
 
-/// Rechecks one stem of a record against what is true now.
-///
-/// A `command` stem is compared with the output on `input`. A `source` stem is compared
-/// with its file, or quoted again from `lines`. Evidence that still holds gets today's
-/// date, and so does `assessed` when the record has it, since the same evidence supports
-/// the same judgment. Evidence that differs is shown and is recorded only with `accept`,
-/// or when `lines` asked for a new quote.
+/// Rechecks one stem of a record against what is true now: a `command` stem against the
+/// output on `input`, a `source` stem against its file or the `lines` to quote again.
+/// Evidence that still holds gets today's date, and so does `assessed` when the record has
+/// it, since the same evidence supports the same judgment.
 ///
 /// Returns whether the record now matches what was found.
 pub(crate) fn refresh(

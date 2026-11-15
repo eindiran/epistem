@@ -1,9 +1,8 @@
 //! The store as it is in the git index, for `epistem check --staged`.
 //!
-//! A commit records the index, which can differ from the work tree: an edit may be
-//! unstaged, and a new file may be untracked. The files that the check reads are exported
-//! from the index into a temporary directory laid out like the repository, and the check
-//! reads them there. Only those files are exported, so the cost does not grow with the
+//! A commit records the index, which can differ from the work tree. The files that the
+//! check reads are exported from the index into a temporary directory laid out like the
+//! repository. Only those files are exported, so the cost does not grow with the
 //! repository.
 
 use std::fs;
@@ -15,8 +14,6 @@ use crate::error::Error;
 use crate::git::{self, SYMLINK_MODE};
 use crate::store::{self, AGENTS_FILE, ARTIFACTS_DIR, STORE_DIR, Store};
 
-/// The files at or under `paths` that a commit would hold.
-///
 /// A path added with `git add --intent-to-add` is in the index with no content, and the
 /// commit leaves it out, so it is left out here. A path whose merge is not resolved has
 /// no staged version to read, and the check cannot say anything about the commit until

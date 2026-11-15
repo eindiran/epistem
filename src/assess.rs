@@ -1,7 +1,5 @@
-//! `epistem assess`: records that the confidence was judged against the stems.
-//!
-//! This is the acknowledgment that `confidence-unchanged` asks for after a record's
-//! evidence changed. It sets `assessed` to today and, when asked, the confidence.
+//! `epistem assess`: records that the confidence was judged against the stems, which is
+//! what `confidence-unchanged` asks for after a record's evidence changed.
 
 use std::io::Write;
 
@@ -13,8 +11,6 @@ use crate::record::Confidence;
 use crate::stem;
 use crate::store::{Store, record_rel_path};
 
-/// Sets `assessed` of the record `id` to `today`, adding the field when the record has
-/// none, and sets `confidence` when one is given.
 pub(crate) fn assess(
     store: &Store,
     id: &str,

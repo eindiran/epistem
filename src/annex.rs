@@ -1,7 +1,5 @@
-//! Wraps git-annex, which stores artifact content.
-//!
-//! Every operation runs `git annex` and reads its `--json` output where the command has
-//! one. Nothing here reads or writes git-annex's own files.
+//! Wraps git-annex, which stores artifact content. Every operation runs `git annex`.
+//! Nothing here reads or writes git-annex's own files.
 
 use std::fmt;
 use std::path::Path;
@@ -11,7 +9,7 @@ use serde::Deserialize;
 use crate::error::Error;
 use crate::git;
 
-/// The oldest git-annex that may be used. 10.20261026 fixes CVE-2026-112818.
+/// The oldest git-annex that may be used. See epistem/annex-min-version.md
 pub(crate) const MIN_VERSION: Version = Version {
     major: 10,
     date: 20_261_026,
@@ -43,7 +41,6 @@ impl fmt::Display for Version {
     }
 }
 
-/// Whether git-annex can be used in this environment.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Availability {
     Usable,
@@ -54,13 +51,7 @@ pub(crate) enum Availability {
 }
 
 /// The environment variables that every git-annex process is given on the operating
-/// system `os`, a value of [`std::env::consts::OS`].
-///
-/// On Linux, git-annex decodes file names by the locale. Under a locale that is not
-/// UTF-8, such as `C`, it cannot decode a name that is not ASCII: `git annex add` then
-/// adds nothing and still exits with success. `C.UTF-8` is part of glibc from 2.35 and
-/// of the distributions' builds before that, so it does not depend on which locales the
-/// machine has generated. macOS is not affected and is left alone.
+/// system `os`, a value of [`std::env::consts::OS`]. See epistem/annex-c-locale.md
 fn child_environment(os: &str) -> &'static [(&'static str, &'static str)] {
     if os == "linux" {
         &[("LC_ALL", "C.UTF-8")]
@@ -69,13 +60,11 @@ fn child_environment(os: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-/// Runs `git` with the git-annex command in `args`. Fails only when git cannot be
-/// started.
+/// Fails only when git cannot be started.
 fn run(root: &Path, args: &[&str]) -> Result<git::Output, Error> {
     git::run_with(root, args, child_environment(std::env::consts::OS))
 }
 
-/// Finds out whether git-annex is installed and new enough.
 pub(crate) fn probe(root: &Path) -> Result<Availability, Error> {
     let output = run(root, &["annex", "version", "--raw"])?;
     if !output.success {
@@ -105,14 +94,12 @@ pub(crate) fn require(root: &Path) -> Result<(), Error> {
     }
 }
 
-/// Whether `git annex init` has been run in this clone.
 pub(crate) fn is_initialized(root: &Path) -> Result<bool, Error> {
     Ok(git::config(root, "annex.uuid")?.is_some_and(|uuid| !uuid.is_empty()))
 }
 
-/// What a failed git-annex command reported: the first line it printed on standard error
-/// that is not empty. The lines after it are a Haskell exception report of the same
-/// failure, which tells the reader nothing more.
+/// The first line that a failed git-annex command printed on standard error. The lines
+/// after it are a Haskell exception report of the same failure.
 fn first_line(stderr: &str) -> String {
     stderr
         .lines()
@@ -122,8 +109,7 @@ fn first_line(stderr: &str) -> String {
         .to_owned()
 }
 
-/// Runs a git-annex command and returns its standard output. Fails when the command
-/// exits with a failure.
+/// Returns standard output. Fails when the command exits with a failure.
 fn run_ok(root: &Path, args: &[&str]) -> Result<String, Error> {
     let output = run(root, args)?;
     if output.success {
@@ -136,7 +122,6 @@ fn run_ok(root: &Path, args: &[&str]) -> Result<String, Error> {
     }
 }
 
-/// Runs `git annex init`.
 pub(crate) fn init(root: &Path) -> Result<(), Error> {
     run_ok(root, &["annex", "init"]).map(drop)
 }
@@ -181,7 +166,6 @@ struct Line {
 }
 
 impl Line {
-    /// What git-annex said about a failed action.
     fn failure(&self) -> String {
         let mut parts: Vec<&str> = self.error_messages.iter().map(|text| text.trim()).collect();
         if let Some(note) = &self.note {
@@ -209,8 +193,6 @@ fn parse_lines(command: &str, stdout: &str) -> Result<Vec<Line>, Error> {
         .collect()
 }
 
-/// Runs a git-annex command that prints one JSON object per file.
-///
 /// git-annex exits with a failure when any file's action failed, and the JSON lines
 /// carry the detail. The exit status alone is an error only when no line was printed,
 /// which means the command could not run at all.
@@ -304,7 +286,6 @@ pub(crate) fn get(root: &Path, path: &str) -> Result<(), Error> {
     }
 }
 
-/// An annexed file and how many repositories are known to hold its content.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Located {
     /// The path relative to the repository root.

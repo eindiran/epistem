@@ -17,7 +17,6 @@ use crate::provenance::{DEFAULT_EXPIRY_DAYS, FieldKind, Provenance, field_kind};
 use crate::record::{self, Confidence, FENCE, is_slug};
 use crate::store::{RecordFile, Store, record_rel_path};
 
-/// What `epistem new` was asked to create.
 #[derive(Debug)]
 pub(crate) struct Draft<'a> {
     pub(crate) id: &'a str,
@@ -107,10 +106,8 @@ fn reads_back(text: &str, draft: &Draft) -> bool {
 
 /// Creates the record file for `draft` and returns its path relative to the repository
 /// root. Fails when the id is not a slug, the topic is unusable, or the record exists.
-///
-/// Unless the record is a `skeleton`, which is known to be unfinished, it is also not
-/// created when the store would then fail `epistem check`: a required field that is
-/// empty, a record or a store over its size limit. The error lists the findings.
+/// Unless the record is a `skeleton`, it is also not created when the store would then
+/// fail `epistem check`. The error lists the findings.
 pub(crate) fn create(
     store: &Store,
     draft: &Draft,

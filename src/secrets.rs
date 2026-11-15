@@ -1,12 +1,10 @@
 //! Finds text in a record that looks like a credential.
 //!
-//! The scan is built in and matches only token formats that are distinctive, plus
-//! private key blocks and passwords inside URLs. It has no pattern for a generic
-//! `password = ...` assignment: a `source` stem quotes code verbatim, a quote of
-//! configuration code would match, and a finding is an error with no way to suppress it.
-//!
-//! For the same reason a URL whose password part is a placeholder is not reported.
-//! Documentation and configuration templates are full of them.
+//! The scan matches only token formats that are distinctive, plus private key blocks and
+//! passwords inside URLs. It has no pattern for a generic `password = ...` assignment: a
+//! `source` stem quotes code verbatim, a quote of configuration code would match, and a
+//! finding is an error with no way to suppress it. For the same reason a URL whose
+//! password part is a placeholder is not reported.
 
 use std::sync::LazyLock;
 
@@ -65,12 +63,10 @@ static COMPILED: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         .collect()
 });
 
-/// Something that looks like a secret.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Hit {
     /// The line it is on, counted from 1.
     pub(crate) line: usize,
-    /// What kind of secret it looks like.
     pub(crate) kind: &'static str,
 }
 

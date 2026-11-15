@@ -1,15 +1,5 @@
-//! The state of a record, computed from its stems each time it is read.
-//!
-//! No status is stored in a record. A record needs a recheck when a `source` stem no
-//! longer matches its file, a stem is past its `expires` date, or a record it was inferred
-//! from is missing, invalid, or needs a recheck itself. A premise whose text changed while
-//! it stayed supported is not detected.
-//!
-//! A record is supported only when it is grounded: it has at least one stem, and every
-//! record that a `record` stem names is grounded too. A record that is not grounded is a
-//! hypothesis. That covers a record with no stems, a record inferred from a hypothesis,
-//! and records that cite only each other or themselves, so a guess does not become
-//! supported by having a second record cite it.
+//! The state of a record, computed from its stems each time it is read. No status is
+//! stored. The rules are under "State" in `documentation/design.md`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,7 +16,6 @@ use crate::provenance::Provenance;
 use crate::record::Stem;
 use crate::store::RecordFile;
 
-/// What a reader can do with a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum State {
     /// The file is not a well-formed record. `epistem check` says why.
@@ -110,7 +99,6 @@ pub(crate) fn expired(stem: &Stem, today: Date) -> Option<&str> {
     (date::parse(expires)? < today).then_some(expires)
 }
 
-/// Whether a `source` stem cites its file by `sha256` alone, with no `quote`.
 pub(crate) fn holds_only_a_digest(stem: &Stem) -> bool {
     stem.text("quote").is_none() && stem.text("sha256").is_some()
 }
