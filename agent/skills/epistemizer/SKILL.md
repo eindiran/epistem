@@ -3,10 +3,10 @@ name: epistemizer
 description: "Convert a repository with overgrown docs, notes files, and comment blocks into one organized by epistem: set up the store, move findings into records with evidence, cut the docs to their size limits, and add the check to the commit checks."
 when_to_use: "The user asks to epistemize, convert, migrate, or clean up a repository with epistem; to adopt epistem in a repository that already has docs; or to cut down long docs, notes files, stale statements, or rationale and history in comments. Not for adding or rechecking a record in a repository that is already converted: the epistem skill covers that."
 # No `paths`: epistem/claude-code-skill-paths.md
-# The steps rest on epistem/live-run-*.md, epistem/pre-commit-hook-order.md,
-# epistem/annex-init-linked-worktree.md, epistem/annex-description-publication.md,
-# epistem/agents-md-loading.md, epistem/epistemizer-code-worklist.md, and
-# epistem/epistemizer-confidence-levels.md
+# The steps rest on epistem/live-run-*.md, epistem/epistemizer-*.md,
+# epistem/pre-commit-hook-order.md, epistem/annex-init-linked-worktree.md,
+# epistem/annex-description-publication.md, epistem/annex-ignore-set-by-init.md, and
+# epistem/agents-md-loading.md
 ---
 
 # Converting a repository to epistem
@@ -20,15 +20,18 @@ before starting.
 
 ## Before starting
 
-- Start from a clean work tree on a new branch, so that the conversion is one change
-  that can be reviewed and reverted
+- Start from a clean work tree on a new branch: the conversion is one change to review
 - Ask the owner, unless the request already answers it: what must not be written into
   the repository (private hosts, names, customers), since records are committed; whether
   text was ever taken out of the files on purpose, since the history still has it; and
   which files to leave alone besides the defaults
 - Look for such removals yourself as well, and keep a list of the commits that took
-  names, hosts, addresses, or locations out of the files (the removal list):
+  names, hosts, addresses, or locations out of the files (the removal list). The first
+  command lists the subjects that say so. Many do not, so the second prints the addresses
+  and local host names that the history removed and no file has now. Leave out version
+  numbers. `git log -1 -S'<text>' --format='%h %s'` names the commit that removed each:
   `git log --format='%h %s' | grep -i -E 'remov|redact|scrub|sanitiz|anonymi|private|secret'`
+  `git log -p --format= | grep '^-' | grep -o -E '([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|[A-Za-z0-9-]+\.(local|lan|internal)' | sort -u | while IFS= read -r t; do git grep -q -F -e "$t" || printf '%s\n' "$t"; done`
 - After that, work through to the report without asking for approval of each doc.
   Deleted text stays in the git history
 - Leave alone by default: generated and vendored files, files that a scaffold says to
@@ -46,17 +49,16 @@ epistem init
 
 - `git annex init` records a description of the clone, `user@host:path` by default, and
   a push of the `git-annex` branch publishes it. Give a description that can be
-  published, and run it before `epistem init`
+  published, and run it before `epistem init`. It also reads each remote's configuration
+  over the network
 - In a linked worktree (`git rev-parse --git-dir` ends in `.git/worktrees/<name>`),
   `git annex init` writes its hooks where git does not read them. Run it in the main
   checkout instead, and `epistem init` in the worktree as usual:
   `git -C "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")" annex init "<description>"`
-- git-annex does not add its pre-commit hook once a hook file exists. Run
-  `git annex init` before `pre-commit install`, and where the pre-commit framework is
-  already installed, `pre-commit uninstall` first and `pre-commit install` again after
-  `epistem init`
-- `epistem init` says so when the pre-commit hook does not run git-annex. Run the
-  commands it names, or give them to the owner in the report
+- git-annex does not add its pre-commit hook once a hook file exists, and `epistem init`
+  says so. Run `git annex init` before `pre-commit install`. Where the pre-commit
+  framework is already installed, run `pre-commit uninstall` first and
+  `pre-commit install` again after `epistem init`, or give the owner those commands
 - Add the check to the commit checks: `epistem hook install`, or in a repository with a
   `.pre-commit-config.yaml` this local hook in its place:
 
@@ -112,6 +114,7 @@ git ls-files -z -- . ':!*.md' ':!epistem/' | xargs -0 awk 'FNR==1{n=0} /^[ \t]*(
 | --- | --- |
 | A finding: how a tool, library, service, or device behaves, a measurement, a limit, a workaround, a design decision and what settled it | Write a record. Leave a one-line pointer where a reader or the code depends on it, and delete the rest |
 | The same finding in more than one place | One record, and at most one pointer in each doc |
+| A design decision with a short reason that no result settled: a preference, or what the requirements imply | Keep it in the doc, in a line. A decision that a result or a measurement settled is a finding |
 | History: what the code used to do, the order of the work, who changed what | Delete it, since git has it. An approach that failed or a result seen along the way is a finding |
 | Status, plans, and TODO items that are done or dropped | Delete them. An open question becomes one line in the spec's list of open questions, or in the doc on its topic where there is no spec |
 | A statement that the code or the system contradicts | Correct or delete it, and list it in the report. When you cannot check the real system, leave it, add one line with a pointer to a record that has no stems, and list it |
@@ -149,9 +152,10 @@ git ls-files -z -- . ':!*.md' ':!epistem/' | xargs -0 awk 'FNR==1{n=0} /^[ \t]*(
   removal list took out: quote none of it. `lines=` takes whole lines, `quote='<text>'`
   in its place takes part of one, and `rev=<commit> path=<file> sha256=auto` records a
   file's digest and none of its text
-- `lines=` only selects the text to quote. `epistem check` looks for that text in the
-  file, so the lines may move afterward, and the stem fails once the text is gone. Quote
-  code, and never a comment or doc passage that the conversion will cut
+- `lines=` only selects the text to quote, so take the numbers from the file as it is
+  after your last edit. `epistem check` looks for that text in the file: the lines may
+  move afterward, and the stem fails once the text is gone. Quote code, and never a
+  comment or doc passage that the conversion will cut
 - Set the confidence from the evidence:
   - `high`: you ran it in this session, or read it in the current code or a stored
     document
@@ -218,22 +222,19 @@ With subagents and a worklist of more than a few docs, split the work after step
 
 ## 7. Finish and report
 
-```bash
-epistem check
-epistem list --review
-```
-
 - `epistem check` ends with 0 errors. Read each warning. `dangling-pointer` names a
   pointer to a record that does not exist
 - `epistem list --review` gives the records to read again and the reason for each. A
-  record that nothing points to is fine when no doc or code depends on it
+  record that nothing points to is fine when no doc or code depends on it, and so are
+  two records that cite one line of code for two findings
 - Search `epistem/`, the other new files, and the lines that `git diff` shows as added
   for the text that each commit on the removal list took out. None of it may be there
 - Run the project's own checks: linters, tests, link checks, doc builds
 - The commit hook runs `epistem check --staged`, which checks no record until the store
-  is staged: `git add epistem AGENTS.md CLAUDE.md` with the changed files. Stage and
-  commit only when the owner's instructions allow it, and otherwise give that line in
-  the report
+  is staged: `git add epistem AGENTS.md CLAUDE.md` with the changed files. `git add`
+  still puts files in git, since only `annex.largefiles` would send them to the annex
+  ([manual](https://git-annex.branchable.com/git-annex/)). Stage and commit only when
+  the owner's instructions allow it, and otherwise give the `git add` line in the report
 - The report to the owner has:
   - The record count from `epistem list`, and what would settle each record with no stems
   - The doc lines before and after, and the files deleted
@@ -241,7 +242,8 @@ epistem list --review
   - The documents the owner has to download
   - The exempt docs and the reason for each
   - What was left alone or not covered, and private text that the files already had
-  - What the setup changed in the git directory, which a linked worktree shares with the
-    main checkout: annex settings, the `git-annex` branch, and hooks that are not active
+  - What the setup changed in the git directory, which every worktree shares: annex
+    settings and `* filter=annex`, the `git-annex` branch, the hooks that now run for
+    each commit in the main checkout too, and hooks that are not active
   - Whether artifacts were stored. Their content is only in this clone until a
     git-annex remote holds it

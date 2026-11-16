@@ -28,6 +28,7 @@ on what it covers.
 - `epistem/epistemizer-code-term-search.md`: why the epistemizer skill searches code for the terms of each record
 - `epistem/epistemizer-code-worklist.md`: why the epistemizer worklist ranks code by long comment blocks
 - `epistem/epistemizer-confidence-levels.md`: how the epistemizer skill sets confidence from the kind of evidence
+- `epistem/epistemizer-removal-search.md`: why the epistemizer skill searches removed lines as well as commit subjects
 - `epistem/eval-budget-in-block.md`: why the block does not state the size limits of the store
 - `epistem/eval-confidence-follows-source.md`: whether writer-assigned confidence tracks the evidence
 - `epistem/eval-confidence-left-unchanged.md`: whether an agent updates confidence when it rewrites the evidence
@@ -43,6 +44,7 @@ on what it covers.
 - `epistem/live-run-doc-split.md`: why doc-size offers an exemption and advises against splitting a doc
 - `epistem/live-run-epistemizer-removal-trial.md`: what a trial of the epistemizer skill did with a planted removal commit
 - `epistem/live-run-epistemizer-sdr.md`: what the first epistemizer conversion of a real repository produced
+- `epistem/live-run-epistemizer-shell.md`: what the second epistemizer conversion of a real repository produced
 - `epistem/live-run-epistemizer-trial.md`: what one trial conversion with the epistemizer skill produced
 - `epistem/live-run-history-removed-text.md`: why a rev= stem can bring back text that was removed on purpose
 - `epistem/live-run-nudge-hook-coverage.md`: when the epistem-nudge hook added context in two live runs
