@@ -16,6 +16,7 @@ on what it covers.
 - `epistem/annex-c-locale.md`: git-annex and file names that are not ASCII under a non-UTF-8 locale
 - `epistem/annex-description-publication.md`: which pushes publish a clone's git-annex description
 - `epistem/annex-distro-packages.md`: which distributions package a git-annex older than the minimum
+- `epistem/annex-git-lfs-github.md`: whether a GitHub repository can hold its own annex content through git-lfs
 - `epistem/annex-ignore-set-by-init.md`: when git-annex sets annex-ignore on a remote by itself
 - `epistem/annex-min-version.md`: why the minimum git-annex version is 10.20261026
 - `epistem/check-duration.md`: how long epistem check takes

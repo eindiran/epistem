@@ -47,7 +47,8 @@ downloads `<url>/config`, and when that fails it writes
 GitHub repository over HTTPS leaves both settings on `origin`. What they do is in the
 [git-annex manual](https://git-annex.branchable.com/git-annex/): annexed content is not
 stored on that remote by default, and the git repository is still synced. epistem leaves
-them as they are.
+them as they are. A clone whose `git-annex` branch has a git-lfs special remote with
+that URL does not get them (`epistem/annex-git-lfs-github.md`).
 
 High: the script served an empty directory over HTTP, so the download got 404, and
 printed what `git annex init` said and wrote, with git-annex 10.20261113 on macOS. That

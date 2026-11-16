@@ -177,6 +177,8 @@ No status is stored. `epistem list` and `epistem show` compute it from the stems
   stored file, with `--record` and `--stem`, writes its path and key into that stem.
 - epistem does not create or configure remotes. A remote whose address is private is
   created with [`git annex initremote --private`](https://git-annex.branchable.com/git-annex-initremote/).
+  A GitHub repository can hold the bytes itself as a git-lfs special remote, and a fresh
+  clone then needs no setup (`epistem/annex-git-lfs-github.md`).
 
 ## AGENTS.md block
 
