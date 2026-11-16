@@ -8,6 +8,7 @@ correct the record, and say so in your final message.
 Records are in `epistem/`, one file per topic. Read a record before changing or relying
 on what it covers.
 
+- `epistem/agent-files-in-crate.md`: why the crate ships the agent rule, skill, and marketplace file
 - `epistem/agents-md-loading.md`: which layouts make Claude Code load AGENTS.md
 - `epistem/annex-auto-init.md`: when git-annex initializes a clone by itself, and what that writes
 - `epistem/annex-auto-init-linux.md`: whether git-annex initializes a clone the same way on Linux
@@ -19,6 +20,7 @@ on what it covers.
 - `epistem/annex-min-version.md`: why the minimum git-annex version is 10.20261026
 - `epistem/check-duration.md`: how long epistem check takes
 - `epistem/claude-code-hook-contract.md`: how a Claude Code hook gets its message to the model
+- `epistem/claude-code-skill-paths.md`: when Claude Code holds back a skill that sets paths
 - `epistem/codex-hook-contract.md`: how a Codex CLI hook gets its message to the model
 - `epistem/eval-budget-in-block.md`: why the block does not state the size limits of the store
 - `epistem/eval-confidence-follows-source.md`: whether writer-assigned confidence tracks the evidence

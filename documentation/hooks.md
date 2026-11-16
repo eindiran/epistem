@@ -1,8 +1,8 @@
-# Running epistem check automatically
+# Hooks and agent setup
 
 Configuration for running `epistem check` before each commit, from the hooks of an agent
-harness, and in CI. `epistem check --help` describes the flags, and
-[checks.md](checks.md) lists the checks and exit codes.
+harness, and in CI, and the rule and skill for coding agents. `epistem check --help`
+describes the flags, and [checks.md](checks.md) lists the checks and exit codes.
 
 ## Interface
 
@@ -81,6 +81,31 @@ epistem check --staged || exit $?
 - The hook runs `epistem` from `PATH`. A commit fails when it is not there.
 - `remove` looks only at the pre-commit hook file. If `pre-commit install` ran after
   `epistem hook install`, the block is in `pre-commit.legacy` and is deleted by hand.
+
+## Agent rule and skill
+
+[agent/](../agent/) holds a rule and a skill that go with the block in `AGENTS.md`. The
+crate of each release holds the same files.
+
+- [agent/rule.md](../agent/rule.md) says which text becomes a record, and gives the doc
+  size limits, the exemption line, and how documents are stored. Copy it into the
+  project and load it with the agent's instructions: in Claude Code, put it in
+  [`.claude/rules/`](https://code.claude.com/docs/en/memory#organize-rules-with-claude/rules/)
+  or import it with a line `@<path>` in `CLAUDE.md`. A harness without imports takes its
+  text in `AGENTS.md`, outside the epistem block.
+- [agent/skills/epistem/](../agent/skills/epistem/SKILL.md) has the commands. Claude Code
+  installs it as a [plugin](https://code.claude.com/docs/en/plugins/install), with this
+  repository as the marketplace:
+
+```bash
+claude plugin marketplace add eindiran/epistem
+claude plugin install epistem@epistem
+```
+
+- The plugin follows the default branch. To get the skill of an installed release, add
+  the marketplace at its tag: `eindiran/epistem#v<version>`.
+- A harness that reads `SKILL.md` folders, or Claude Code without the plugin, takes a
+  copy of the folder in its skills directory.
 
 ## Agent harness hooks
 

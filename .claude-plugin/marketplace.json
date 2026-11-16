@@ -1,0 +1,14 @@
+{
+  "name": "epistem",
+  "description": "Plugins from the epistem repository",
+  "owner": {
+    "name": "eindiran"
+  },
+  "plugins": [
+    {
+      "name": "epistem",
+      "source": "./agent",
+      "description": "The epistem skill: when a fact becomes a record, and the commands that write and recheck records"
+    }
+  ]
+}

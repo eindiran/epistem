@@ -1,0 +1,9 @@
+{
+  "name": "epistem",
+  "description": "The epistem skill: when a fact becomes a record, and the commands that write and recheck records",
+  "author": {
+    "name": "eindiran"
+  },
+  "repository": "https://github.com/eindiran/epistem",
+  "license": "MIT"
+}
