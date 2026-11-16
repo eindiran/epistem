@@ -4639,3 +4639,264 @@ fn review_lists_the_records_worth_a_second_look() {
     let both = repo.epistem(&["list", "--review", "--state", "supported"]);
     assert_eq!(both.code, 2, "{both:?}");
 }
+
+#[test]
+fn init_in_a_linked_worktree_sets_up_git_annex_in_the_main_worktree() {
+    let repo = Repo::new();
+    repo.git(&["commit", "--quiet", "--allow-empty", "--message", "start"]);
+    let worktree = repo.base().join("worktree");
+    repo.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        worktree.to_str().unwrap(),
+        "-b",
+        "side",
+    ]);
+
+    let init = repo.epistem_in(&worktree, &["init"]);
+    assert_eq!(init.code, 0, "{init:?}");
+    assert!(
+        init.stdout
+            .contains("initialized git-annex in the main worktree, which holds the hooks\n"),
+        "{init:?}"
+    );
+    // git reads the hooks of every worktree from the main git directory.
+    let hook = fs::read_to_string(repo.root.join(".git/hooks/pre-commit")).unwrap();
+    assert!(hook.contains("git annex pre-commit"), "{hook}");
+    assert!(
+        !repo
+            .root
+            .join(".git/worktrees/worktree/hooks/pre-commit")
+            .exists()
+    );
+    assert!(worktree.join("epistem").is_dir());
+    let check = repo.epistem_in(&worktree, &["check"]);
+    assert_eq!(
+        (check.code, check.stdout.as_str()),
+        (0, "0 errors, 0 warnings\n"),
+        "{check:?}"
+    );
+}
+
+#[test]
+fn init_says_when_a_hook_file_kept_git_annex_from_adding_its_own() {
+    let repo = Repo::new();
+    let hook = repo.root.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nmake check\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let init = repo.ok(&["init"]);
+    assert!(
+        init.stdout
+            .contains("git-annex did not add its pre-commit hook, because `"),
+        "{init:?}"
+    );
+    assert!(
+        init.stdout
+            .contains("add the line `git annex pre-commit .` to the hook."),
+        "{init:?}"
+    );
+
+    // The hook that the pre-commit framework keeps as `pre-commit.legacy` counts.
+    let kept = hook.with_extension("legacy");
+    fs::write(&kept, "#!/bin/sh\ngit annex pre-commit .\n").unwrap();
+    assert!(!repo.ok(&["init"]).stdout.contains("did not add"));
+    fs::remove_file(&kept).unwrap();
+    fs::write(&hook, "#!/bin/sh\ngit annex pre-commit .\nmake check\n").unwrap();
+    assert!(!repo.ok(&["init"]).stdout.contains("did not add"));
+}
+
+#[test]
+fn revise_changes_the_parts_of_a_record_that_are_given() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.record("batch-limit", "");
+    let revised = repo.ok(&[
+        "revise",
+        "batch-limit",
+        "--claim",
+        "The batch limit is 40.",
+        "--topic",
+        "the batch limit",
+    ]);
+    assert_eq!(
+        revised.stdout,
+        "changed the topic and the claim of epistem/batch-limit.md\nwrote its line in AGENTS.md\n"
+    );
+    let text = repo.read("epistem/batch-limit.md");
+    assert!(text.contains("topic = \"the batch limit\"\n"), "{text}");
+    assert!(
+        text.ends_with("+++\n\nThe batch limit is 40.\n\nThe reason for the confidence.\n"),
+        "{text}"
+    );
+    assert!(
+        repo.read("AGENTS.md")
+            .contains("- `epistem/batch-limit.md`: the batch limit\n")
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    // The confidence of a record that a commit holds was judged for the claim it had.
+    repo.commit_all("add the record");
+    let reason = repo.ok(&[
+        "revise",
+        "batch-limit",
+        "--reason",
+        "Low: a remark.",
+        "--recheck",
+        "Read the config.",
+    ]);
+    assert_eq!(
+        reason.stdout,
+        "changed the recheck and the reason of epistem/batch-limit.md\n"
+    );
+    let claim = repo.ok(&["revise", "batch-limit", "--claim", "The batch limit is 50."]);
+    assert_eq!(
+        claim.stdout,
+        format!(
+            "changed the claim of epistem/batch-limit.md\n{}",
+            judge_again("batch-limit")
+        )
+    );
+    let text = repo.read("epistem/batch-limit.md");
+    assert!(text.contains("recheck = \"Read the config.\"\n"), "{text}");
+    assert!(
+        text.ends_with("+++\n\nThe batch limit is 50.\n\nLow: a remark.\n"),
+        "{text}"
+    );
+
+    // Nothing is written when the record would then fail the check.
+    let long = "x".repeat(81);
+    let refused = repo.epistem(&["revise", "batch-limit", "--topic", &long]);
+    assert_eq!(refused.code, 2, "{refused:?}");
+    assert!(
+        refused
+            .stderr
+            .contains("epistem/batch-limit.md was not changed"),
+        "{refused:?}"
+    );
+    assert!(refused.stderr.contains("[budget]"), "{refused:?}");
+    assert_eq!(repo.read("epistem/batch-limit.md"), text);
+    let nothing = repo.epistem(&["revise", "batch-limit"]);
+    assert_eq!(nothing.code, 2, "{nothing:?}");
+    assert!(nothing.stderr.contains("nothing to change"), "{nothing:?}");
+    let absent = repo.epistem(&["revise", "no-such", "--claim", "A claim."]);
+    assert_eq!(absent.code, 2, "{absent:?}");
+}
+
+#[test]
+fn a_stem_is_removed_and_the_ones_after_it_move_up() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.write("src/limits.py", "BATCH = 50\nWINDOW = 10\n");
+    let batch = source_stem("src/limits.py", "BATCH = 50");
+    let window = source_stem("src/limits.py", "WINDOW = 10");
+    let output = command_stem("batch: 50", "2026-12-01");
+    repo.record("batch-limit", &format!("{batch}{output}{window}"));
+    repo.git(&["add", "--all"]);
+
+    let removed = repo.ok(&["stem", "remove", "batch-limit", "2"]);
+    assert_eq!(
+        removed.stdout,
+        "removed stem 2 (command) from epistem/batch-limit.md\n\
+         The stems after it are now numbered from 2.\n"
+    );
+    assert_eq!(
+        repo.read("epistem/batch-limit.md"),
+        record_text("batch-limit", "medium", &format!("{batch}{window}"))
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    let absent = repo.epistem(&["stem", "remove", "batch-limit", "3"]);
+    assert_eq!(absent.code, 2, "{absent:?}");
+    assert!(
+        absent
+            .stderr
+            .contains("epistem/batch-limit.md has no stem 3: its stems are numbered from 1 to 2"),
+        "{absent:?}"
+    );
+
+    // The evidence of a record that a commit holds changed, so it is judged again.
+    repo.commit_all("add the record");
+    let last = repo.ok(&["stem", "remove", "batch-limit", "2"]);
+    assert_eq!(
+        last.stdout,
+        format!(
+            "removed stem 2 (source) from epistem/batch-limit.md\n{}",
+            judge_again("batch-limit")
+        )
+    );
+    repo.ok(&["assess", "batch-limit"]);
+    let only = repo.ok(&["stem", "remove", "batch-limit", "1"]);
+    assert!(
+        only.stdout
+            .contains("The record has no stems now, and is listed as a hypothesis.\n"),
+        "{only:?}"
+    );
+    assert!(
+        repo.ok(&["list", "--state", "hypothesis"])
+            .stdout
+            .starts_with("batch-limit  [hypothesis]")
+    );
+}
+
+#[test]
+fn a_pointer_to_a_record_that_does_not_exist_is_a_warning() {
+    let repo = store_with_r();
+    repo.write(
+        "src/limits.py",
+        "# Why 50: epistem/batch-limit.md\nBATCH = 50  # see epistem/r.md\nNAME = \"epistem/gone.md\"\n",
+    );
+    repo.write(
+        "docs/limits.md",
+        "The limit has [a reason](../epistem/batch-limit.md), and so does the\n\
+         window (`epistem/window.md`).\n\n\
+         ```text\nepistem/example.md: error: an example\n```\n\n\
+         A copy is in docs/epistem/other.md.\n",
+    );
+    repo.git(&["add", "--all"]);
+    let warning = |path: &str, line: usize, id: &str| {
+        format!(
+            "{path}: warning: line {line} names `epistem/{id}.md`, and the store has no such record: correct the name, or write the record [dangling-pointer]\n"
+        )
+    };
+    let both = format!(
+        "{}{}{}0 errors, 3 warnings\n",
+        warning("docs/limits.md", 1, "batch-limit"),
+        warning("docs/limits.md", 2, "window"),
+        warning("src/limits.py", 1, "batch-limit"),
+    );
+    for mode in [&["check"][..], &["check", "--staged"]] {
+        assert_eq!(repo.ok(mode).stdout, both, "{mode:?}");
+    }
+
+    // The record that a pointer names settles it. A path under `skip` is not searched.
+    repo.ok(&[
+        "new",
+        "batch-limit",
+        "--topic",
+        "the batch limit",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+    assert_eq!(
+        repo.ok(&["check"]).stdout,
+        format!(
+            "{}0 errors, 1 warning\n",
+            warning("docs/limits.md", 2, "window")
+        )
+    );
+    repo.write("epistem/config.toml", "[pointers]\nskip = [\"docs/\"]\n");
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    // A staged run reads the index, which has neither the new record nor the config yet.
+    assert_eq!(repo.ok(&["check", "--staged"]).stdout, both);
+    repo.git(&["add", "--all"]);
+    assert_eq!(
+        repo.ok(&["check", "--staged"]).stdout,
+        "0 errors, 0 warnings\n"
+    );
+}

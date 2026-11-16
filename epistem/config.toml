@@ -1,0 +1,3 @@
+[pointers]
+# Test fixtures in these files name records that do not exist.
+skip = ["tests/", "src/error.rs", "src/index.rs", "src/pointers.rs", "src/report.rs"]

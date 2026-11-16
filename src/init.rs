@@ -3,10 +3,28 @@
 use std::fs;
 use std::io::Write;
 
+use std::path::{Path, PathBuf};
+
 use crate::annex;
 use crate::error::Error;
+use crate::git;
 use crate::index::{self, Outcome};
 use crate::store::{AGENTS_FILE, STORE_DIR, Store};
+
+/// What git-annex's own pre-commit hook runs.
+const ANNEX_HOOK_COMMAND: &str = "git annex pre-commit .";
+
+/// The pre-commit hook file, when there is one and neither it nor the hook that the
+/// pre-commit framework kept beside it as `pre-commit.legacy` runs git-annex. git-annex
+/// leaves an existing hook file as it is: epistem/pre-commit-hook-order.md
+fn hook_without_annex(root: &Path) -> Result<Option<PathBuf>, Error> {
+    let hook = git::git_path(root, "hooks/pre-commit")?;
+    let runs_annex = |path: &Path| {
+        fs::read_to_string(path).is_ok_and(|script| script.contains("git annex pre-commit"))
+    };
+    let kept = hook.with_extension("legacy");
+    Ok((hook.is_file() && !runs_annex(&hook) && !runs_annex(&kept)).then_some(hook))
+}
 
 /// Each step is skipped when it is already done, so running it again is safe.
 pub(crate) fn init(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
@@ -20,8 +38,21 @@ pub(crate) fn init(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
         say(&format!("created {STORE_DIR}/"))?;
     }
     if !annex::is_initialized(root)? {
-        annex::init(root)?;
-        say("initialized git-annex")?;
+        // Run in a linked worktree, git-annex writes its hooks where git does not read
+        // them: epistem/annex-init-linked-worktree.md
+        if let Some(main) = git::main_worktree(root)? {
+            annex::init(&main)?;
+            say("initialized git-annex in the main worktree, which holds the hooks")?;
+        } else {
+            annex::init(root)?;
+            say("initialized git-annex")?;
+        }
+    }
+    if let Some(hook) = hook_without_annex(root)? {
+        say(&format!(
+            "git-annex did not add its pre-commit hook, because `{}` exists. With the pre-commit framework, run `pre-commit uninstall`, `git annex init`, and `pre-commit install`. Otherwise add the line `{ANNEX_HOOK_COMMAND}` to the hook.",
+            hook.display()
+        ))?;
     }
     if !annex::dotfiles_enabled(root)? {
         annex::enable_dotfiles(root)?;

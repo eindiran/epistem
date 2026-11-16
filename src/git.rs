@@ -174,6 +174,38 @@ pub(crate) fn git_path(root: &Path, name: &str) -> Result<PathBuf, Error> {
     Ok(root.join(stdout.trim_end_matches(['\r', '\n'])))
 }
 
+/// The repository's main worktree, when `root` is a linked worktree of it: the main work
+/// tree, or the repository directory when it is bare. `None` when `root` is the main
+/// worktree.
+pub(crate) fn main_worktree(root: &Path) -> Result<Option<PathBuf>, Error> {
+    let dirs = run_ok(
+        root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ],
+    )?;
+    let mut dirs = dirs.lines();
+    let (own, common) = (dirs.next(), dirs.next());
+    if own == common {
+        return Ok(None);
+    }
+    let args = ["worktree", "list", "--porcelain", "-z"];
+    let listed = run_ok(root, &args)?;
+    // git lists the main worktree first.
+    listed
+        .split('\0')
+        .next()
+        .and_then(|entry| entry.strip_prefix("worktree "))
+        .map(|path| Some(PathBuf::from(path)))
+        .ok_or_else(|| Error::Command {
+            command: describe(&args),
+            detail: "the list does not start with a worktree".to_owned(),
+        })
+}
+
 /// Parses `git ls-files --stage -z`: `<mode> <object> <stage>\t<path>` entries separated
 /// by NUL.
 fn parse_tracked(stdout: &[u8]) -> Vec<Tracked> {

@@ -204,6 +204,11 @@ Which harness layouts load the block is in `epistem/agents-md-loading.md`.
 - `EPISTEM_TODAY=YYYY-MM-DD` overrides today's date, which decides expiry.
 - `epistem new` wraps a `--claim` or `--reason` paragraph that was given as one line at
   88 characters. Lines that the writer broke are kept.
+- `epistem revise` takes the reason to be the last paragraph of a body that has several,
+  and the claim to be the paragraphs before it. A body with a code block is replaced
+  only whole, by `--claim` and `--reason` together (`Proposed`).
+- `epistem stem remove` moves the stems after the removed one up by one, and leaves an
+  artifact that the stem cited in the store (`Proposed`).
 
 ## Limits
 
@@ -212,7 +217,9 @@ Which harness layouts load the block is in `epistem/agents-md-loading.md`.
 - The eval covered two models of one family on one harness and a synthetic project.
 - git-annex replaces a linked worktree's `.git` file with a symbolic link
   ([tip](https://git-annex.branchable.com/tips/Using_git-worktree_with_annex/)). The tests
-  cover that. Tools that manage worktrees are untested.
+  cover that. Tools that manage worktrees are untested. `epistem init` in a linked
+  worktree runs `git annex init` in the main one, where git reads the hooks
+  (`epistem/annex-init-linked-worktree.md`).
 - git-annex records a `user@host:path` description of each clone, and initializes a
   clone by itself the first time `check` or `artifact get` needs the annex
   (`epistem/annex-auto-init.md` and the records that cite it). Left as it is (`Decided`).

@@ -17,6 +17,7 @@ use crate::docs::{self, Exempt};
 use crate::error::Error;
 use crate::git;
 use crate::index;
+use crate::pointers;
 use crate::provenance::Provenance;
 use crate::record::{self, Scope, Stem};
 use crate::secrets;
@@ -200,6 +201,13 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     findings.extend(confidence(repo.root(), &files, base, staged)?);
     let docs = doc_sizes(repo, snapshot.as_ref(), base)?;
     findings.extend(docs.findings);
+    let ids: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
+    findings.extend(pointers::check(
+        repo.root(),
+        staged,
+        &ids,
+        &settings.pointer_skip,
+    )?);
     // Stable, so one record's findings stay in the order the checks ran.
     findings.sort_by(|a, b| id_order(&a.location).cmp(id_order(&b.location)));
     Ok(Outcome::Checked(Checked {

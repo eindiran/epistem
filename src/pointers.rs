@@ -1,0 +1,183 @@
+//! The `dangling-pointer` check: a tracked file outside the store names `epistem/<id>.md`
+//! and the store has no such record.
+//!
+//! A pointer is that name in a doc or a comment. The same text directly after a quote
+//! mark, as the end of a longer path, or in a Markdown code block is data or an example,
+//! and is not reported.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::check::Finding;
+use crate::error::Error;
+use crate::git;
+use crate::index::Fences;
+use crate::store::{self, AGENTS_FILE, STORE_DIR};
+
+pub(crate) const DANGLING_POINTER: &str = "dangling-pointer";
+
+/// `epistem/<id>.md`, capturing the id.
+static NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"{STORE_DIR}/([a-z0-9]+(?:-[a-z0-9]+)*)\.md"))
+        .expect("the name pattern is a valid regex")
+});
+
+/// Whether a name with the text `before` and `after` it on its line is a pointer.
+fn is_pointer(before: &str, after: &str) -> bool {
+    let data = match before.chars().next_back() {
+        Some('"' | '\'') => true,
+        // A longer path, unless it is a relative link such as `../epistem/<id>.md`.
+        Some('/') => !before.ends_with("./"),
+        Some(character) => character.is_alphanumeric() || matches!(character, '_' | '-' | '.'),
+        None => false,
+    };
+    !data && !after.starts_with(char::is_alphanumeric)
+}
+
+/// The record ids that `line` points to.
+fn pointed(line: &str) -> impl Iterator<Item = &str> {
+    NAME.captures_iter(line).filter_map(|found| {
+        let (name, id) = (found.get(0)?, found.get(1)?);
+        is_pointer(&line[..name.start()], &line[name.end()..]).then_some(id.as_str())
+    })
+}
+
+/// The numbers of the lines of the Markdown `text`, counted from 1, that are code.
+fn code_lines(text: &str) -> BTreeSet<usize> {
+    let mut fences = Fences::default();
+    text.lines()
+        .enumerate()
+        .filter_map(|(index, line)| fences.is_code(line).then_some(index + 1))
+        .collect()
+}
+
+/// The pointers to records that are not among `ids`, in the files that git tracks in the
+/// repository at `repo` outside the store, `AGENTS.md`, and the paths in `skip`. A
+/// `staged` run reads the files from the index.
+pub(crate) fn check(
+    repo: &Path,
+    staged: bool,
+    ids: &BTreeSet<&str>,
+    skip: &[String],
+) -> Result<Vec<Finding>, Error> {
+    let pattern = format!("{STORE_DIR}/[a-z0-9-]+\\.md");
+    let mut excluded = vec![
+        format!(":(exclude,top){STORE_DIR}/"),
+        // The block in it names every record, and `index-block` checks the block.
+        format!(":(exclude,top){AGENTS_FILE}"),
+    ];
+    excluded.extend(
+        skip.iter()
+            .map(|path| format!(":(exclude,top,literal){path}")),
+    );
+    let mut args = vec!["grep", "-n", "-I", "-z"];
+    if staged {
+        args.push("--cached");
+    }
+    args.extend(["-E", "-e", pattern.as_str(), "--", "."]);
+    args.extend(excluded.iter().map(String::as_str));
+    let output = git::run(repo, &args)?;
+    // git grep exits with 1 when nothing matches, and says nothing.
+    if !output.success && !output.stderr.trim().is_empty() {
+        return Err(Error::Command {
+            command: git::describe(&args),
+            detail: output.stderr.trim().to_owned(),
+        });
+    }
+
+    // Each entry is `<path> NUL <line number> NUL <line>`.
+    let mut named: BTreeMap<&str, Vec<(usize, &str)>> = BTreeMap::new();
+    for entry in output.stdout.lines() {
+        let mut parts = entry.splitn(3, '\0');
+        let (Some(path), Some(number), Some(line)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Ok(number) = number.parse::<usize>() else {
+            continue;
+        };
+        for id in pointed(line).filter(|id| !ids.contains(id)) {
+            named.entry(path).or_default().push((number, id));
+        }
+    }
+
+    let mut findings = Vec::new();
+    for (path, mut names) in named {
+        if store::is_markdown(path) {
+            let bytes = if staged {
+                git::blob_at(repo, "", path)?
+            } else {
+                fs::read(repo.join(path)).ok()
+            };
+            let code = code_lines(&String::from_utf8_lossy(&bytes.unwrap_or_default()));
+            names.retain(|(number, _)| !code.contains(number));
+        }
+        let mut reported = BTreeSet::new();
+        for (number, id) in names {
+            if reported.insert(id) {
+                findings.push(Finding::warning(
+                    DANGLING_POINTER,
+                    path,
+                    format!(
+                        "line {number} names `{STORE_DIR}/{id}.md`, and the store has no such record: correct the name, or write the record"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(line: &str) -> Vec<&str> {
+        pointed(line).collect()
+    }
+
+    #[test]
+    fn a_name_in_prose_a_comment_or_a_link_is_a_pointer() {
+        assert_eq!(ids("// See epistem/retry-limit.md"), ["retry-limit"]);
+        assert_eq!(ids("epistem/retry-limit.md says why."), ["retry-limit"]);
+        assert_eq!(
+            ids("the limit (`epistem/retry-limit.md`) and [why](../epistem/batch-size.md)."),
+            ["retry-limit", "batch-size"]
+        );
+        assert_eq!(ids("[why](./epistem/retry-limit.md)"), ["retry-limit"]);
+    }
+
+    #[test]
+    fn a_name_in_a_string_or_a_longer_path_is_data() {
+        for line in [
+            r#"repo.read("epistem/retry-limit.md")"#,
+            "open('epistem/retry-limit.md')",
+            "see docs/epistem/retry-limit.md",
+            "https://example.com/epistem/retry-limit.md",
+            "my-epistem/retry-limit.md",
+            "epistem/retry-limit.mdx",
+        ] {
+            assert_eq!(ids(line), Vec::<&str>::new(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_record_id_is_left_alone() {
+        for line in [
+            "epistem/<id>.md and epistem/.artifacts/a.md",
+            "epistem/Retry.md and epistem/-a.md",
+        ] {
+            assert_eq!(ids(line), Vec::<&str>::new(), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_lines_of_a_fenced_block_are_code() {
+        let text = "Prose.\n\n```text\nepistem/a.md: error\n```\n\nMore prose.\n";
+        assert_eq!(code_lines(text), BTreeSet::from([3, 4, 5]));
+    }
+}

@@ -51,7 +51,12 @@ With `epistem` already on `PATH`, a local hook does the same without a build:
 
 - Add `verbose: true` to the hook to see warnings from a run that passes.
 - Run `epistem init` before `pre-commit install`, so that git-annex's own pre-commit
-  hook is kept and run (`epistem/pre-commit-hook-order.md`).
+  hook is kept and run (`epistem/pre-commit-hook-order.md`). Where pre-commit is already
+  installed, `epistem init` says that git-annex left the hook file as it is: run
+  `pre-commit uninstall`, `git annex init`, and `pre-commit install`.
+- In a linked worktree, `epistem init` runs `git annex init` in the main worktree. Run
+  by hand in a linked one, it writes its hooks where git does not read them
+  (`epistem/annex-init-linked-worktree.md`).
 - What was tested is in `epistem/pre-commit-try-repo.md`.
 
 ## Plain git hook

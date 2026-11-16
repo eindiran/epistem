@@ -61,8 +61,8 @@ the command that rechecks each stale stem:
 make limits | epistem stem refresh batch-limit 2
 ```
 
-Output that differs is recorded only with `--accept`. Then read the claim again and
-record the judgment:
+Output that differs is recorded only with `--accept`. Then read the claim again, correct
+it with `epistem revise` if it no longer holds, and record the judgment:
 
 ```bash
 epistem assess batch-limit --confidence low

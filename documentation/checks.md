@@ -37,6 +37,7 @@ epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.
 | `artifact-uncited` | No stem cites an artifact | Warning |
 | `doc-size` | A Markdown file outside the store is over its line limit | Error when the file is new or has more lines than at `--base`, warning otherwise, `Proposed` |
 | `ignore-tag` | An `epistem:ignore` tag names another check than `doc-size` or gives no reason. As a warning: too many docs are exempt | Error, `Proposed` |
+| `dangling-pointer` | A tracked file outside the store names `epistem/<id>.md`, and the store has no such record | Warning, `Proposed` |
 
 - A quote that is gone is an error so that the agent making the change rechecks the
   record in that change. An expired stem only warns, since a date passing is unrelated
@@ -80,3 +81,16 @@ starts with a dot. A staged run reads them from the index.
   `exempt` with its `path`, `check`, `lines`, and `reason`.
 - More than 3 exempt docs is a warning. So is more than one, when they are over a
   quarter of the docs checked.
+
+## Pointers
+
+`Proposed`. `dangling-pointer` searches the files that git tracks, other than the store
+and `AGENTS.md`, for `epistem/<id>.md`. A staged run reads them from the index.
+
+- A name directly after a quote mark, at the end of a longer path such as
+  `docs/epistem/<id>.md`, or in a Markdown code block is data or an example, and is not
+  reported (`epistem/dangling-pointer-rule.md`). A relative link such as
+  `../epistem/<id>.md` is a pointer.
+- `skip` under `[pointers]` in `epistem/config.toml` lists files and directories,
+  relative to the repository root, that are not searched: `skip = ["tests/"]` for
+  fixtures that name records.

@@ -47,6 +47,9 @@ epistem stem add <id> record id=<other-id>
   in a committed script, and `run` runs the script
 - A command refuses to write what `epistem check` would reject, and says why. Fix the
   input; do not edit the file by hand to get around it
+- `epistem revise <id>` changes the topic, the recheck, the claim, or the reason of a
+  record, and `epistem stem remove <id> <n>` takes a stem out. A record file does not
+  need editing by hand
 - A record created in this change needs no `epistem assess`: `--confidence` in
   `epistem new` is the judgment, and `stem add` asks for an assessment only on a record
   that was already committed. For those, and when `epistem check` asks, run
@@ -69,6 +72,10 @@ epistem stem add <id> record id=<other-id>
 - Evidence fixed at a commit takes `rev=<commit>` and `lines=` on a `source` stem: with
   `path` it quotes those lines of the file at that commit, without it lines of the
   commit's message. Such a stem does not go stale
+- A `rev=` stem copies text from the history into the record. Leave out text that was
+  taken out of the repository on purpose: `quote='<text>'` in place of `lines=` takes
+  part of a line, and `rev=<commit> path=<file> sha256=auto` records the file's digest
+  and none of its text
 - A datasheet, schematic, manual, or standard is downloaded and stored, and the stem
   keeps where it came from: fetch the file, add the `document` stem with `url=<url>`,
   then `epistem artifact add <file> --record <id> --stem <n>`. Store a document once.
@@ -91,7 +98,8 @@ epistem stem add <id> record id=<other-id>
   stem's `run` command again and pipe it in: `<command> | epistem stem refresh <id> <n>`.
   For a `source` stem, `epistem stem refresh <id> <n> lines=<a>-<b>` quotes the lines again
 - When the new evidence differs, `--accept` records it. Then read the claim again,
-  correct it if it no longer holds, and run `epistem assess <id>`
+  correct it with `epistem revise <id> --claim "..."` if it no longer holds, and run
+  `epistem assess <id>`
 - `epistem list --review` lists the records with a reason to read them again, such as
   low confidence or nothing that points to them. Read a record before deleting or
   merging it

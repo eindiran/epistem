@@ -18,12 +18,16 @@ on what it covers.
 - `epistem/annex-distro-packages.md`: which distributions package a git-annex older than the minimum
 - `epistem/annex-git-lfs-github.md`: whether a GitHub repository can hold its own annex content through git-lfs
 - `epistem/annex-ignore-set-by-init.md`: when git-annex sets annex-ignore on a remote by itself
+- `epistem/annex-init-linked-worktree.md`: where git annex init puts its hooks in a linked worktree
 - `epistem/annex-min-version.md`: why the minimum git-annex version is 10.20261026
 - `epistem/check-duration.md`: how long epistem check takes
 - `epistem/claude-code-hook-contract.md`: how a Claude Code hook gets its message to the model
 - `epistem/claude-code-skill-paths.md`: when Claude Code holds back a skill that sets paths
 - `epistem/codex-hook-contract.md`: how a Codex CLI hook gets its message to the model
+- `epistem/dangling-pointer-rule.md`: why dangling-pointer skips quoted names, longer paths, and code blocks
+- `epistem/epistemizer-code-term-search.md`: why the epistemizer skill searches code for the terms of each record
 - `epistem/epistemizer-code-worklist.md`: why the epistemizer worklist ranks code by long comment blocks
+- `epistem/epistemizer-confidence-levels.md`: how the epistemizer skill sets confidence from the kind of evidence
 - `epistem/eval-budget-in-block.md`: why the block does not state the size limits of the store
 - `epistem/eval-confidence-follows-source.md`: whether writer-assigned confidence tracks the evidence
 - `epistem/eval-confidence-left-unchanged.md`: whether an agent updates confidence when it rewrites the evidence
@@ -37,7 +41,10 @@ on what it covers.
 - `epistem/index-size-limit.md`: whether 250 lines is a good limit for the epistem block in AGENTS.md
 - `epistem/live-run-command-stem-expiry.md`: how command stems written in one session expire
 - `epistem/live-run-doc-split.md`: why doc-size offers an exemption and advises against splitting a doc
+- `epistem/live-run-epistemizer-removal-trial.md`: what a trial of the epistemizer skill did with a planted removal commit
+- `epistem/live-run-epistemizer-sdr.md`: what the first epistemizer conversion of a real repository produced
 - `epistem/live-run-epistemizer-trial.md`: what one trial conversion with the epistemizer skill produced
+- `epistem/live-run-history-removed-text.md`: why a rev= stem can bring back text that was removed on purpose
 - `epistem/live-run-nudge-hook-coverage.md`: when the epistem-nudge hook added context in two live runs
 - `epistem/live-run-quotes-find-errors.md`: what citing evidence for each claim found in two repositories' docs
 - `epistem/live-run-recheck-by-rewrite.md`: why the block names `epistem stem add` and `epistem stem refresh`

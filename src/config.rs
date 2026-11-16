@@ -11,16 +11,21 @@ use crate::store::{STORE_DIR, Store};
 /// The config file's name in the store directory.
 pub(crate) const CONFIG_FILE: &str = "config.toml";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Config {
     /// Lines of the epistem block in `AGENTS.md` past which `epistem check` warns.
     pub(crate) max_index_lines: usize,
+    /// Files and directories, relative to the repository root, that `dangling-pointer`
+    /// does not search: the ones that hold names of records as data, such as test
+    /// fixtures.
+    pub(crate) pointer_skip: Vec<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             max_index_lines: DEFAULT_MAX_INDEX_LINES,
+            pointer_skip: Vec::new(),
         }
     }
 }
@@ -53,25 +58,55 @@ fn parse(text: &str) -> Result<Config, String> {
                 "{file}: `{name}` must be a table such as `[budget]`"
             ));
         };
-        if name != "budget" {
+        if !matches!(name.as_str(), "budget" | "pointers") {
             return Err(format!("{file}: unknown table `{name}`"));
         }
         for (key, value) in settings {
-            if key != "index_lines" {
-                return Err(format!("{file}: unknown key `{name}.{key}`"));
-            }
-            config.max_index_lines = match value {
-                toml::Value::Integer(lines) if *lines >= 1 => usize::try_from(*lines)
-                    .map_err(|_| format!("{file}: `budget.index_lines` is too large"))?,
-                _ => {
-                    return Err(format!(
-                        "{file}: `budget.index_lines` must be a whole number of at least 1"
-                    ));
+            match (name.as_str(), key.as_str()) {
+                ("budget", "index_lines") => {
+                    config.max_index_lines = match value {
+                        toml::Value::Integer(lines) if *lines >= 1 => usize::try_from(*lines)
+                            .map_err(|_| format!("{file}: `budget.index_lines` is too large"))?,
+                        _ => {
+                            return Err(format!(
+                                "{file}: `budget.index_lines` must be a whole number of at least 1"
+                            ));
+                        }
+                    };
                 }
-            };
+                ("pointers", "skip") => {
+                    config.pointer_skip = paths(value).ok_or_else(|| {
+                        format!(
+                            "{file}: `pointers.skip` must be a list of paths relative to the repository root, such as [\"tests/\"]"
+                        )
+                    })?;
+                }
+                _ => return Err(format!("{file}: unknown key `{name}.{key}`")),
+            }
         }
     }
     Ok(config)
+}
+
+/// The paths in `value`: an array of strings, none of them empty, absolute, or leading
+/// out of the repository.
+fn paths(value: &toml::Value) -> Option<Vec<String>> {
+    let toml::Value::Array(entries) = value else {
+        return None;
+    };
+    entries
+        .iter()
+        .map(|entry| match entry {
+            toml::Value::String(path)
+                if !path.trim().is_empty()
+                    && !path.starts_with('/')
+                    && path.split('/').all(|part| part != "..") =>
+            {
+                Some(path.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -90,8 +125,39 @@ mod tests {
         assert_eq!(
             parse("[budget]\nindex_lines = 400\n"),
             Ok(Config {
-                max_index_lines: 400
+                max_index_lines: 400,
+                ..Config::default()
             })
+        );
+    }
+
+    #[test]
+    fn skip_lists_the_paths_that_are_not_searched_for_pointers() {
+        assert_eq!(
+            parse("[pointers]\nskip = [\"tests/\", \"src/fixtures.rs\"]\n"),
+            Ok(Config {
+                pointer_skip: vec!["tests/".to_owned(), "src/fixtures.rs".to_owned()],
+                ..Config::default()
+            })
+        );
+        assert_eq!(parse("[pointers]\n"), Ok(Config::default()));
+        let message = "epistem/config.toml: `pointers.skip` must be a list of paths relative to the repository root, such as [\"tests/\"]";
+        for value in [
+            "\"tests/\"",
+            "[1]",
+            "[\"\"]",
+            "[\"/tmp\"]",
+            "[\"../other\"]",
+        ] {
+            assert_eq!(
+                parse(&format!("[pointers]\nskip = {value}\n")).unwrap_err(),
+                message,
+                "{value}"
+            );
+        }
+        assert_eq!(
+            parse("[pointers]\nignore = []\n").unwrap_err(),
+            "epistem/config.toml: unknown key `pointers.ignore`"
         );
     }
 

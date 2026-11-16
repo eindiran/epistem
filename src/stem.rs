@@ -174,7 +174,7 @@ fn with_record(files: &[RecordFile], id: &str, text: &str) -> Vec<RecordFile> {
 
 /// Fails when writing `edited` as the record `id` would give the store an error that
 /// it does not have now. `what` says what was not done.
-fn refuse_new_errors(
+pub(crate) fn refuse_new_errors(
     store: &Store,
     id: &str,
     edited: &str,
@@ -201,7 +201,7 @@ fn holds(stem: &Stem, name: &str, value: &str) -> bool {
 }
 
 /// What to tell the writer after the evidence of a record with a confidence changed.
-fn judge_again(id: &str) -> String {
+pub(crate) fn judge_again(id: &str) -> String {
     format!(
         "Judge the confidence against the stems, then run `epistem assess {id}`, with `--confidence <level>` when the value changes."
     )
@@ -391,6 +391,67 @@ pub(crate) fn add(
         && asks_for_judgment(store, id, parsed.record.assessed, stem)?
     {
         writeln!(out, "{}", judge_again(id)).map_err(Error::Output)?;
+    }
+    Ok(())
+}
+
+/// Removes stem `number`, counted from 1, from the record `id`. The stems after it move
+/// up by one. An artifact that only the removed stem cited stays in the store.
+pub(crate) fn remove(
+    store: &Store,
+    id: &str,
+    number: usize,
+    today: Date,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let _lock = store.lock()?;
+    let (text, before) = load(store, id)?;
+    let path = record_rel_path(id);
+    let stems = &before.record.stems;
+    let Some(index) = number.checked_sub(1).filter(|index| *index < stems.len()) else {
+        return Err(invalid(format!(
+            "{path} has no stem {number}: its stems are numbered from 1 to {}",
+            stems.len()
+        )));
+    };
+    let mut kept = stems.clone();
+    let removed = kept.remove(index);
+    let (edited, _) = edit::apply(&text, id, &[Change::RemoveStem(number)], |record| {
+        record.stems == kept
+    })
+    .map_err(|message| Error::Record {
+        path: path.clone(),
+        message,
+    })?;
+    let not_removed = format!("the stem was not removed from {path}");
+    refuse_new_errors(store, id, &edited, today, &not_removed)?;
+    store.write(id, &edited)?;
+
+    say(
+        out,
+        &format!("removed {} from {path}", removed.label(index)),
+    )?;
+    if kept.is_empty() {
+        say(
+            out,
+            "The record has no stems now, and is listed as a hypothesis.",
+        )?;
+    } else if index < kept.len() {
+        say(
+            out,
+            &format!("The stems after it are now numbered from {number}."),
+        )?;
+    }
+    if let Some(artifact) = removed.text("artifact") {
+        say(
+            out,
+            &format!(
+                "`{artifact}` stays in the store: `epistem check` reports it when no stem cites it."
+            ),
+        )?;
+    }
+    if before.record.confidence.is_some() && git::file_at(store.root(), "HEAD", &path)?.is_some() {
+        say(out, &judge_again(id))?;
     }
     Ok(())
 }

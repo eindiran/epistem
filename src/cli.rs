@@ -22,6 +22,7 @@ use crate::provenance::Provenance;
 use crate::record::Confidence;
 use crate::report::{self, Format, Report};
 use crate::review;
+use crate::revise::{self, Revision};
 use crate::show::{self, Filter};
 use crate::state::State;
 use crate::stem::{self, Refresh};
@@ -105,6 +106,27 @@ enum Command {
         /// The confidence, when the judgment changes it
         #[arg(long, value_enum)]
         confidence: Option<Confidence>,
+    },
+    /// Change the topic, the recheck, the claim, or the reason of a record
+    ///
+    /// The claim is every paragraph of the body but the last, and the reason is the last
+    /// one. An option that is not given leaves its part as it is. Nothing is written
+    /// when the record would then fail `epistem check`.
+    Revise {
+        /// The record id
+        id: String,
+        /// What the record is about, in one line. It is the record's line in the index
+        #[arg(long, allow_hyphen_values = true)]
+        topic: Option<String>,
+        /// A command or procedure that would confirm or refute the claim
+        #[arg(long, allow_hyphen_values = true)]
+        recheck: Option<String>,
+        /// The one claim the record states
+        #[arg(long, allow_hyphen_values = true)]
+        claim: Option<String>,
+        /// The reason for the confidence
+        #[arg(long, allow_hyphen_values = true)]
+        reason: Option<String>,
     },
     /// Lint the store. Exits with 1 when there are errors
     ///
@@ -229,6 +251,17 @@ enum StemCommand {
         #[arg(long)]
         accept: bool,
     },
+    /// Remove a stem from a record
+    ///
+    /// The stems after it move up by one. `epistem show <id>` numbers the stems. An
+    /// artifact that only this stem cited stays in the store.
+    Remove {
+        /// The record id
+        id: String,
+        /// The stem's number, from 1
+        #[arg(value_name = "N")]
+        number: usize,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -326,6 +359,22 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
         Command::Assess { id, confidence } => {
             let _lock = store.lock()?;
             assess::assess(&store, id, *confidence, date::today()?, out)?;
+        }
+        Command::Revise {
+            id,
+            topic,
+            recheck,
+            claim,
+            reason,
+        } => {
+            let revision = Revision {
+                id,
+                topic: topic.as_deref(),
+                recheck: recheck.as_deref(),
+                claim: claim.as_deref(),
+                reason: reason.as_deref(),
+            };
+            revise::revise(&store, &revision, date::today()?, out)?;
         }
         Command::Check(args) => return check(&store, args, out),
         Command::Index => {
@@ -432,6 +481,7 @@ fn stem_command(
                 return Ok(ExitCode::FAILURE);
             }
         }
+        StemCommand::Remove { id, number } => stem::remove(store, id, *number, today, out)?,
     }
     Ok(ExitCode::SUCCESS)
 }

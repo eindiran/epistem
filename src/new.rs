@@ -89,7 +89,7 @@ fn wrap_line(line: &str) -> String {
 /// The body text `given` on the command line as it is written to the record. A paragraph
 /// given as one line is wrapped. Lines that the writer broke are kept, since they may be
 /// a list, a table, or code, and so is all of a text with a code fence in it.
-fn wrapped(given: &str) -> String {
+pub(crate) fn wrapped(given: &str) -> String {
     let given = given.trim();
     let fenced =
         |line: &str| line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");

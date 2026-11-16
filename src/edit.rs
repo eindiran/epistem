@@ -206,6 +206,48 @@ fn append_stem(text: &str, fields: &[(String, Written)]) -> Result<String, Strin
     ))
 }
 
+/// `text` without stem `number`: its `[[stem]]` line, its fields, and the blank line
+/// above it. A comment below the stem's last field stays.
+fn remove_stem(text: &str, number: usize) -> Result<String, String> {
+    let eol = line_ending(text);
+    let (range, front) = front_matter(text)?;
+    let root = DeTable::parse(front).map_err(|err| err.message().to_owned())?;
+    let fields = fields(root.get_ref(), Table::Stem(number))?;
+    let spans = || {
+        fields
+            .iter()
+            .flat_map(|(key, value)| [key.span(), value.span()])
+    };
+    let by_hand = || format!("stem {number} cannot be found in the text: remove it by hand");
+    let first = spans().map(|span| span.start).min().ok_or_else(by_hand)?;
+    let last = spans().map(|span| span.end).max().ok_or_else(by_hand)?;
+    // The header is the last one above the stem's first field.
+    let above = &text[..range.start + first];
+    let header = above
+        .rfind("[[stem]]")
+        .filter(|position| *position >= range.start)
+        .ok_or_else(by_hand)?;
+    let mut start = above[..header].rfind('\n').map_or(0, |end| end + 1);
+    if text[..start].ends_with(&format!("{eol}{eol}")) {
+        start -= eol.len();
+    }
+    let end = line_end(text, range.start + last);
+    Ok(format!("{}{}", &text[..start], &text[end..]))
+}
+
+/// `text` with everything below the front matter replaced by `body`, whose lines end
+/// with `\n`.
+fn replace_body(text: &str, body: &str) -> Result<String, String> {
+    let eol = line_ending(text);
+    let (range, _) = front_matter(text)?;
+    // The front matter ends where the line of its closing fence starts.
+    let below = line_end(text, range.end);
+    let fence = &text[..below];
+    let gap = if fence.ends_with('\n') { "" } else { eol };
+    let body = body.trim().replace('\n', eol);
+    Ok(format!("{fence}{gap}{eol}{body}{eol}"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
     /// Set a field. `after` names the record field that a new record field is written
@@ -217,6 +259,10 @@ pub(crate) enum Change {
         after: Option<&'static str>,
     },
     AppendStem(Vec<(String, Written)>),
+    /// Remove the stem with this number, counted from 1.
+    RemoveStem(usize),
+    /// Replace the text below the front matter.
+    Body(String),
 }
 
 impl Change {
@@ -249,6 +295,8 @@ impl Change {
                 after,
             } => set(text, *table, name, value, *after),
             Self::AppendStem(fields) => append_stem(text, fields),
+            Self::RemoveStem(number) => remove_stem(text, *number),
+            Self::Body(body) => replace_body(text, body),
         }
     }
 }
@@ -513,6 +561,45 @@ mod tests {
         assert_eq!(
             first,
             "+++\nid = \"r\"\n\n[[stem]]\nprovenance = \"source\"\npath = \"src/a.rs\"\n+++\n\nA claim.\n"
+        );
+    }
+
+    #[test]
+    fn a_stem_is_removed_with_its_header_and_the_blank_line_above_it() {
+        let first = "\n[[stem]]\nprovenance = \"command\"\nrun = \"make limits\"\noutput = '''\nbatch: 50\nwindow: 10\n'''\nobserved = 2026-11-01  # a bare date\nexpires = \"2026-12-01\"\n";
+        let second = "\n[[stem]]\nprovenance = \"record\"\nid = \"other\"\n";
+        assert_eq!(remove_stem(RECORD, 1).unwrap(), RECORD.replace(first, ""));
+        assert_eq!(remove_stem(RECORD, 2).unwrap(), RECORD.replace(second, ""));
+        let neither = remove_stem(&remove_stem(RECORD, 2).unwrap(), 1).unwrap();
+        assert_eq!(neither, RECORD.replace(first, "").replace(second, ""));
+        assert_eq!(
+            remove_stem(RECORD, 3).unwrap_err(),
+            "the record has no stem 3"
+        );
+
+        let windows = RECORD.replace('\n', "\r\n");
+        assert_eq!(
+            remove_stem(&windows, 2).unwrap(),
+            windows.replace(&second.replace('\n', "\r\n"), "")
+        );
+    }
+
+    #[test]
+    fn the_body_is_replaced_below_the_front_matter() {
+        let body = "A claim with id = \"r\" in its body.\n";
+        assert_eq!(
+            replace_body(RECORD, "Another claim.\n\nLow: a remark.\n").unwrap(),
+            RECORD.replace(body, "Another claim.\n\nLow: a remark.\n")
+        );
+        let windows = RECORD.replace('\n', "\r\n");
+        assert_eq!(
+            replace_body(&windows, "One.\n\nTwo.").unwrap(),
+            windows.replace(&body.replace('\n', "\r\n"), "One.\r\n\r\nTwo.\r\n")
+        );
+        // A file that ends with its closing fence gets the blank line as well.
+        assert_eq!(
+            replace_body("+++\nid = \"r\"\n+++", "A claim.").unwrap(),
+            "+++\nid = \"r\"\n+++\n\nA claim.\n"
         );
     }
 
