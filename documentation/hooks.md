@@ -1,7 +1,7 @@
 # Hooks and agent setup
 
 Configuration for running `epistem check` before each commit, from the hooks of an agent
-harness, and in CI, and the rule and skill for coding agents. `epistem check --help`
+harness, and in CI, and the rule and skills for coding agents. `epistem check --help`
 describes the flags, and [checks.md](checks.md) lists the checks and exit codes.
 
 ## Interface
@@ -84,8 +84,8 @@ epistem check --staged || exit $?
 
 ## Agent rule and skill
 
-[agent/](../agent/) holds a rule and a skill that go with the block in `AGENTS.md`. The
-crate of each release holds the same files.
+[agent/](../agent/) holds a rule and two skills that go with the block in `AGENTS.md`.
+The crate of each release holds the same files.
 
 - [agent/rule.md](../agent/rule.md) says which text becomes a record, and gives the doc
   size limits, the exemption line, and how documents are stored. Copy it into the
@@ -93,19 +93,21 @@ crate of each release holds the same files.
   [`.claude/rules/`](https://code.claude.com/docs/en/memory#organize-rules-with-claude/rules/)
   or import it with a line `@<path>` in `CLAUDE.md`. A harness without imports takes its
   text in `AGENTS.md`, outside the epistem block.
-- [agent/skills/epistem/](../agent/skills/epistem/SKILL.md) has the commands. Claude Code
-  installs it as a [plugin](https://code.claude.com/docs/en/plugins/install), with this
-  repository as the marketplace:
+- [agent/skills/epistem/](../agent/skills/epistem/SKILL.md) has the commands, and
+  [agent/skills/epistemizer/](../agent/skills/epistemizer/SKILL.md) the procedure for
+  converting a repository that already has docs. Claude Code installs both as one
+  [plugin](https://code.claude.com/docs/en/plugins/install), with this repository as
+  the marketplace:
 
 ```bash
 claude plugin marketplace add eindiran/epistem
 claude plugin install epistem@epistem
 ```
 
-- The plugin follows the default branch. To get the skill of an installed release, add
+- The plugin follows the default branch. To get the skills of an installed release, add
   the marketplace at its tag: `eindiran/epistem#v<version>`.
 - A harness that reads `SKILL.md` folders, or Claude Code without the plugin, takes a
-  copy of the folder in its skills directory.
+  copy of each folder in its skills directory.
 
 ## Agent harness hooks
 

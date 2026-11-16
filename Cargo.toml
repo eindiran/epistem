@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["agents", "documentation", "git-annex", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 # This repository's own store, agent instructions, and development config. The rule and
-# skill for users' agents, in agent/, ship (epistem/agent-files-in-crate.md).
+# skills for users' agents, in agent/, ship (epistem/agent-files-in-crate.md).
 exclude = [
     "/epistem/",
     "/AGENTS.md",

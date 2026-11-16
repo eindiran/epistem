@@ -1,6 +1,6 @@
 {
   "name": "epistem",
-  "description": "The epistem skill: when a fact becomes a record, and the commands that write and recheck records",
+  "description": "The epistem skills: when a fact becomes a record, the commands that write and recheck records, and converting a repository that already has docs",
   "author": {
     "name": "eindiran"
   },

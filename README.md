@@ -85,7 +85,7 @@ epistem assess batch-limit --confidence low
 | Each command and its options | `epistem <command> --help` |
 | The record format and limits | [documentation/design.md](documentation/design.md) |
 | The checks, exit codes, and size limits | [documentation/checks.md](documentation/checks.md) |
-| The rule and skill for coding agents, and running the check from hooks and CI | [documentation/hooks.md](documentation/hooks.md) |
+| The rule and skills for coding agents, converting a repository that already has docs, and running the check from hooks and CI | [documentation/hooks.md](documentation/hooks.md) |
 | The findings behind the design, and facts about git-annex and agent harnesses | The records in `epistem/`, listed by `epistem list` |
 
 ## Development

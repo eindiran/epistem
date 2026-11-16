@@ -38,8 +38,8 @@ Claude Code 2.1.269 holds back a skill whose frontmatter sets paths, until a mat
 file is touched, only when the skill comes from a skills directory: managed, user,
 project, or an added directory. Plugin skills are loaded by a separate function,
 getPluginSkills, that does not apply the split, so paths does not hold them back. The
-skill in agent/ sets no paths, so that it is listed the same way when installed as a
-plugin and when copied into a skills directory.
+skills in agent/ set no paths, so that each is listed the same way when installed as
+a plugin and when copied into a skills directory.
 
 Medium: read from the code bundled in the installed binary, and not run in a session.
 The documentation says that paths limits when a skill loads, and does not say whether
