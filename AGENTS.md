@@ -20,6 +20,7 @@ on what it covers.
 - `epistem/annex-ignore-set-by-init.md`: when git-annex sets annex-ignore on a remote by itself
 - `epistem/annex-init-linked-worktree.md`: where git annex init puts its hooks in a linked worktree
 - `epistem/annex-min-version.md`: why the minimum git-annex version is 10.20261026
+- `epistem/annex-worktree-git-symlink.md`: why git worktree remove fails once git-annex has run in a linked worktree
 - `epistem/check-duration.md`: how long epistem check takes
 - `epistem/claude-code-hook-contract.md`: how a Claude Code hook gets its message to the model
 - `epistem/claude-code-skill-paths.md`: when Claude Code holds back a skill that sets paths
@@ -42,6 +43,7 @@ on what it covers.
 - `epistem/index-size-limit.md`: whether 250 lines is a good limit for the epistem block in AGENTS.md
 - `epistem/live-run-command-stem-expiry.md`: how command stems written in one session expire
 - `epistem/live-run-doc-split.md`: why doc-size offers an exemption and advises against splitting a doc
+- `epistem/live-run-epistemizer-firmware.md`: what the third epistemizer conversion of a real repository produced
 - `epistem/live-run-epistemizer-removal-trial.md`: what a trial of the epistemizer skill did with a planted removal commit
 - `epistem/live-run-epistemizer-sdr.md`: what the first epistemizer conversion of a real repository produced
 - `epistem/live-run-epistemizer-shell.md`: what the second epistemizer conversion of a real repository produced
