@@ -3171,6 +3171,155 @@ fn a_cited_file_that_moved_gets_advice_that_can_be_followed() {
     assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
 }
 
+#[test]
+fn a_block_is_not_written_inside_a_code_fence_that_is_never_closed() {
+    let repo = Repo::new();
+    let open = "# Agents\n\nRun this first:\n\n```sh\nmake check\n";
+    repo.write("AGENTS.md", open);
+    let refused = repo.epistem(&["init"]);
+    assert_eq!(refused.code, 2, "{refused:?}");
+    assert_eq!(
+        refused.stderr,
+        "epistem: AGENTS.md has a code fence, opened on line 5, that is never closed, and the block would be written inside it: close the fence\n"
+    );
+    assert_eq!(repo.read("AGENTS.md"), open);
+
+    // With the fence closed, the same command finishes what it started.
+    repo.write("AGENTS.md", &format!("{open}```\n"));
+    repo.ok(&["init"]);
+    assert_eq!(repo.read("AGENTS.md").matches("epistem:begin").count(), 1);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    // A fence that is opened above the block later hides it, and the finding says so.
+    // Tildes, since the backticks further down would close a fence of backticks.
+    let hidden = format!("~~~\nan example\n\n{}", repo.read("AGENTS.md"));
+    repo.write("AGENTS.md", &hidden);
+    let run = repo.epistem(&["check"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(
+        run.stdout,
+        "AGENTS.md: error: there is no epistem block outside the code fence that is opened on line 1 and never closed: close the fence, delete any block inside it, then run `epistem index` [index-block]\n\
+         1 error, 0 warnings\n"
+    );
+    let index = repo.epistem(&["index"]);
+    assert_eq!(index.code, 2, "{index:?}");
+    assert_eq!(repo.read("AGENTS.md"), hidden);
+}
+
+#[test]
+fn the_staged_check_reads_the_block_through_a_symbolic_link() {
+    let repo = store_with_r();
+    fs::rename(repo.root.join("AGENTS.md"), repo.root.join("CLAUDE.md")).unwrap();
+    std::os::unix::fs::symlink("CLAUDE.md", repo.root.join("AGENTS.md")).unwrap();
+    repo.git(&["add", "--all"]);
+    let clean = "0 errors, 0 warnings\n";
+    assert_eq!(repo.ok(&["check"]).stdout, clean);
+    assert_eq!(repo.ok(&["check", "--staged"]).stdout, clean);
+
+    // A record is added and staged without the file that holds the block.
+    repo.ok(&[
+        "new",
+        "other",
+        "--topic",
+        "another topic",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+    repo.git(&["add", "epistem"]);
+    let staged = repo.epistem(&["check", "--staged"]);
+    assert_eq!(staged.code, 1, "{staged:?}");
+    assert_eq!(
+        staged.stdout,
+        "AGENTS.md: error: the staged block does not match the staged records, and the block in the work tree does: run `git add CLAUDE.md` [index-block]\n\
+         1 error, 0 warnings\n"
+    );
+    repo.git(&["add", "CLAUDE.md"]);
+    assert_eq!(repo.ok(&["check", "--staged"]).stdout, clean);
+}
+
+#[test]
+fn the_staged_check_reads_files_that_a_sparse_checkout_leaves_out() {
+    let repo = store_with_r();
+    repo.write("docs/guide.md", "# Guide\n\nA short doc.\n");
+    repo.write("src/limits.py", "MAX_BATCH = 50\n");
+    repo.git(&["add", "docs", "src"]);
+    repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=src/limits.py",
+        "lines=1",
+    ]);
+    repo.commit_all("a store, a doc, and a cited file");
+    // What a sparse checkout does to the paths it leaves out of the work tree.
+    repo.git(&[
+        "update-index",
+        "--skip-worktree",
+        "docs/guide.md",
+        "src/limits.py",
+        "epistem/r.md",
+        "AGENTS.md",
+    ]);
+    assert_eq!(
+        repo.ok(&["check", "--staged"]).stdout,
+        "0 errors, 0 warnings\n"
+    );
+}
+
+#[test]
+fn a_file_inside_a_submodule_cannot_be_cited() {
+    let repo = store_with_r();
+    let git_in = |dir: &Path, args: &[&str]| {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(dir).args(args);
+        repo.isolate(&mut command);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let sdk = repo.base().join("sdk");
+    fs::create_dir(&sdk).unwrap();
+    git_in(&sdk, &["init", "--quiet", "--initial-branch=main"]);
+    fs::write(sdk.join("limits.h"), "#define MAX_BATCH 50\n").unwrap();
+    git_in(&sdk, &["add", "limits.h"]);
+    git_in(&sdk, &["commit", "--quiet", "--message", "limits"]);
+    repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "--quiet",
+        "add",
+        sdk.to_str().unwrap(),
+        "vendor/sdk",
+    ]);
+
+    let before = repo.read("epistem/r.md");
+    let refused = repo.epistem(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=vendor/sdk/limits.h",
+        "lines=1",
+    ]);
+    assert_eq!(refused.code, 2, "{refused:?}");
+    assert!(
+        refused.stderr.starts_with(
+            "epistem: the stem was not added to epistem/r.md: `vendor/sdk/limits.h` cannot be in a commit of this repository: git says \""
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(repo.read("epistem/r.md"), before);
+}
+
 /// Whether `text` has a line feed that no carriage return precedes.
 fn has_bare_line_feed(text: &str) -> bool {
     text.replace("\r\n", "").contains('\n')

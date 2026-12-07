@@ -86,12 +86,36 @@ impl Snapshot {
         let staged = staged_files(repo.root(), &[STORE_DIR, AGENTS_FILE])?;
         let (paths, misnamed) = exportable(&staged);
         git::checkout_index(repo.root(), dir.path(), &paths)?;
-        Ok(Self {
+        let snapshot = Self {
             store: Store::at(dir.path().to_path_buf()),
             dir,
             repo_root: repo.root().to_path_buf(),
             misnamed,
-        })
+        };
+        // A link among them is read through, such as an `AGENTS.md` that names
+        // `CLAUDE.md`. What it names is exported as staged, so that the link leads to
+        // what the commit holds.
+        for link in paths.iter().filter(|path| {
+            staged
+                .iter()
+                .any(|file| file.path == **path && file.mode == SYMLINK_MODE)
+        }) {
+            snapshot.export_target(link)?;
+        }
+        Ok(snapshot)
+    }
+
+    /// Exports the staged file that the exported link at `path` names, when it names a
+    /// file in the index.
+    fn export_target(&self, path: &str) -> Result<(), Error> {
+        let Some(target) = store::link_target(self.dir.path(), path) else {
+            return Ok(());
+        };
+        let named = staged_files(&self.repo_root, &[&target])?;
+        if named.iter().any(|file| file.path == target && file.utf8) {
+            git::checkout_index(&self.repo_root, self.dir.path(), &[&target])?;
+        }
+        Ok(())
     }
 
     /// A store rooted at the exported files.
