@@ -159,8 +159,6 @@ impl Snapshot {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use super::*;
 
     fn exported(snapshot: &Snapshot, path: &str) -> bool {
@@ -172,15 +170,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let git = |args: &[&str]| {
-            let status = Command::new("git")
-                .arg("-C")
-                .arg(&root)
-                .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .status()
-                .unwrap();
-            assert!(status.success(), "git {args:?}");
+            git::testing::git(&root, args);
         };
         git(&["init", "--quiet"]);
         for (path, content) in files {

@@ -21,17 +21,21 @@ fn output(
     args: &[&str],
     variables: &[(&str, &str)],
 ) -> Result<std::process::Output, Error> {
-    Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(dir)
         .args(args)
         .envs(variables.iter().copied())
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|source| Error::Spawn {
-            program: "git".to_owned(),
-            source,
-        })
+        .stdin(Stdio::null());
+    // A hook has to keep its variables, which name the index of the commit. A unit test
+    // must not: its repositories are its own.
+    #[cfg(test)]
+    testing::isolate(&mut command);
+    command.output().map_err(|source| Error::Spawn {
+        program: "git".to_owned(),
+        source,
+    })
 }
 
 /// Fails only when git cannot be started.
@@ -338,8 +342,73 @@ pub(crate) fn file_at(root: &Path, rev: &str, path: &str) -> Result<Option<Strin
     Ok(output.success.then_some(output.stdout))
 }
 
+/// git commands for unit tests, cut off from the repository and the configuration of
+/// whoever runs the tests.
+///
+/// `make test` runs from the hook of a commit, and git gives that hook variables that
+/// name the commit's repository and index (`epistem/git-hook-environment.md`). A git
+/// command that inherits them acts on that repository, whatever directory it is given.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::path::Path;
+    use std::process::Command;
+
+    /// The variables that `git rev-parse --local-env-vars` lists.
+    pub(super) const LOCAL_ENV: [&str; 15] = [
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_INDEX_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_COMMON_DIR",
+    ];
+
+    /// Removes the variables of [`LOCAL_ENV`] from `command` and keeps the user's and the
+    /// system's git configuration out of it.
+    pub(crate) fn isolate(command: &mut Command) {
+        for name in LOCAL_ENV {
+            command.env_remove(name);
+        }
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+
+    /// Runs git in `dir` for a test's own setup, as a fixed author, and returns what it
+    /// printed. Panics when git fails.
+    pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
+        let mut command = Command::new("git");
+        command
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid");
+        isolate(&mut command);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::{LOCAL_ENV, git, isolate};
     use super::*;
 
     #[test]
@@ -386,5 +455,57 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn the_list_has_every_variable_that_git_reports() {
+        let temp = tempfile::tempdir().unwrap();
+        let reported = git(temp.path(), &["rev-parse", "--local-env-vars"]);
+        let missing: Vec<&str> = reported
+            .lines()
+            .filter(|name| !LOCAL_ENV.contains(name))
+            .collect();
+        assert_eq!(missing, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn an_isolated_command_does_not_act_on_the_repository_of_a_hook() {
+        let temp = tempfile::tempdir().unwrap();
+        let hooked = temp.path().join("hooked");
+        let own = temp.path().join("own");
+        std::fs::create_dir_all(&hooked).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        git(&hooked, &["init", "--quiet"]);
+        git(
+            &hooked,
+            &["commit", "--quiet", "--allow-empty", "--message", "first"],
+        );
+        let head = git(&hooked, &["rev-parse", "HEAD"]);
+
+        // What a hook of a commit in a linked worktree passes on.
+        let as_from_the_hook = |args: &[&str]| {
+            let mut command = Command::new("git");
+            command
+                .arg("-C")
+                .arg(&own)
+                .args(args)
+                .env("GIT_DIR", hooked.join(".git"))
+                .env("GIT_INDEX_FILE", hooked.join(".git/index"))
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid");
+            isolate(&mut command);
+            assert!(command.status().unwrap().success(), "git {args:?}");
+        };
+        as_from_the_hook(&["init", "--quiet"]);
+        std::fs::write(own.join("file.txt"), "text\n").unwrap();
+        as_from_the_hook(&["add", "--all"]);
+        as_from_the_hook(&["commit", "--quiet", "--message", "store"]);
+
+        assert!(own.join(".git").is_dir());
+        assert_eq!(git(&own, &["ls-files"]), "file.txt\n");
+        assert_eq!(git(&hooked, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&hooked, &["ls-files"]), "");
     }
 }
