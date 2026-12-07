@@ -4584,7 +4584,7 @@ fn a_git_annex_run_that_adds_nothing_is_a_failure_with_its_own_message() {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_artifact_with_a_name_that_is_not_ascii_is_added_in_any_locale() {
-    let repo = store_with_r();
+    let repo = annexed_store_with_r();
     let source = repo.base().join("na\u{ef}ve.png");
     fs::write(&source, b"image bytes").unwrap();
     for locale in ["C", "POSIX", "en_US.UTF-8"] {
