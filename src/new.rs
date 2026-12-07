@@ -253,6 +253,7 @@ pub(crate) fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provenance::testing::required_fields;
     use crate::record::{self, Value};
 
     #[test]
@@ -416,6 +417,22 @@ mod tests {
                 assert!(unfilled, "{provenance}: {}", issue.message);
             }
             assert_eq!(parsed.record.stems[0].provenance, Some(provenance));
+            let mut expected = required_fields(provenance).to_vec();
+            if provenance == Provenance::Source {
+                // Of the three ways to say what the file holds, a draft offers the quote.
+                expected.push("quote");
+            }
+            // The names as the file has them: a parsed stem leaves out an empty field.
+            let written: Vec<&str> = text
+                .lines()
+                .skip_while(|line| *line != "[[stem]]")
+                .skip(2)
+                .take_while(|line| *line != FENCE)
+                .filter(|line| !line.starts_with('#'))
+                .filter_map(|line| line.split_once(" = "))
+                .map(|(name, _)| name)
+                .collect();
+            assert_eq!(written, expected, "{provenance}");
         }
     }
 

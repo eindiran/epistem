@@ -149,6 +149,35 @@ pub(crate) fn field_kind(name: &str) -> Option<FieldKind> {
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use super::Provenance;
+
+    /// The fields the design requires of a stem: the table under "Stems" in
+    /// `documentation/design.md`, written out a second time. A test that takes them from
+    /// [`Provenance::required`] expects whatever that function returns, and passes with
+    /// a field missing from it.
+    pub(crate) fn required_fields(provenance: Provenance) -> &'static [&'static str] {
+        match provenance {
+            Provenance::Message => &["who", "where", "quote", "observed", "expires"],
+            Provenance::Post => &["url", "quote", "observed", "expires"],
+            Provenance::Document => &["title", "revision", "locator", "quote", "observed"],
+            Provenance::Source => &["path"],
+            Provenance::Command => &["run", "output", "observed", "expires"],
+            Provenance::Measurement => &[
+                "instrument",
+                "method",
+                "value",
+                "uncertainty",
+                "samples",
+                "by",
+                "observed",
+            ],
+            Provenance::Record => &["id"],
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
