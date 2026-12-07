@@ -6389,3 +6389,101 @@ fn a_command_says_that_git_cannot_be_run() {
         );
     }
 }
+
+/// A `PATH` whose `git` fails every call with the subcommand and first argument
+/// `failing`, as git does for an object it cannot read, and passes any other call to the
+/// real git.
+fn path_with_failing_git(repo: &Repo, failing: &str) -> String {
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|candidate| candidate.is_file())
+        .unwrap();
+    let bin = repo
+        .base()
+        .join(format!("git-failing-{}", failing.replace(' ', "-")));
+    fs::create_dir(&bin).unwrap();
+    let script = bin.join("git");
+    // epistem runs `git -C <directory> <subcommand> <argument> ...`.
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncase \"$3 $4\" in\n  '{failing}') echo 'fatal: unable to read the object' >&2; exit 128 ;;\nesac\nexec {} \"$@\"\n",
+            real.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{path}", bin.display())
+}
+
+#[test]
+fn a_file_that_git_cannot_read_is_a_failure_and_not_a_file_that_is_absent() {
+    let (mut repo, _) = committed_store();
+    // The evidence changes and the confidence is not judged again, which the check
+    // finds by reading the record as the last commit has it.
+    let accepted = repo.epistem_fed(
+        &repo.root,
+        &["stem", "refresh", "batch-limit", "1", "--accept"],
+        "batch: 50\n",
+    );
+    assert_eq!(accepted.code, 0, "{accepted:?}");
+    assert_eq!(repo.epistem(&["check"]).checks(), ["confidence-unchanged"]);
+    let before = repo.read("epistem/batch-limit.md");
+
+    repo.path = Some(path_with_failing_git(&repo, "cat-file blob"));
+    let failure = "epistem: `git cat-file blob HEAD:epistem/batch-limit.md` failed: fatal: unable to read the object\n";
+    let commands: [&[&str]; 3] = [
+        &["check"],
+        &["check", "--base", "HEAD"],
+        // It asks whether a commit holds the record, and writes nothing without an answer.
+        &["stem", "add", "batch-limit", "command", "run=x", "output=o"],
+    ];
+    for command in commands {
+        let run = repo.epistem(command);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (2, "", failure),
+            "{command:?}"
+        );
+    }
+    assert_eq!(repo.read("epistem/batch-limit.md"), before);
+}
+
+#[test]
+fn a_commit_that_git_cannot_look_up_is_a_failure_and_not_a_commit_that_is_absent() {
+    let (mut repo, _) = committed_store();
+    repo.write("src/limits.py", "MAX_BATCH = 50\n");
+    repo.commit_all("add the limits");
+    let before = repo.read("epistem/batch-limit.md");
+    let pinned = [
+        "stem",
+        "add",
+        "batch-limit",
+        "source",
+        "rev=no-such-branch",
+        "path=src/limits.py",
+        "lines=1",
+    ];
+    let absent = repo.epistem(&pinned);
+    assert_eq!(
+        (absent.code, absent.stderr.as_str()),
+        (
+            2,
+            "epistem: `rev=no-such-branch` does not name a commit in this repository\n"
+        )
+    );
+
+    repo.path = Some(path_with_failing_git(&repo, "rev-parse --verify"));
+    let failure = "epistem: `git rev-parse --verify --quiet --end-of-options no-such-branch^{commit}` failed: fatal: unable to read the object\n";
+    let commands: [&[&str]; 2] = [&pinned, &["check", "--base", "no-such-branch"]];
+    for command in commands {
+        let run = repo.epistem(command);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (2, "", failure),
+            "{command:?}"
+        );
+    }
+    assert_eq!(repo.read("epistem/batch-limit.md"), before);
+}

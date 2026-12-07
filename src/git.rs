@@ -95,16 +95,21 @@ pub(crate) fn run_with(
     })
 }
 
+/// The error for a git command that exited with a failure, with what it printed.
+fn failed(args: &[&str], stderr: &str) -> Error {
+    Error::Command {
+        command: describe(args),
+        detail: stderr.trim().to_owned(),
+    }
+}
+
 /// Returns standard output. Fails when the command exits with a failure.
 pub(crate) fn run_ok(dir: &Path, args: &[&str]) -> Result<String, Error> {
     let output = run(dir, args)?;
     if output.success {
         Ok(output.stdout)
     } else {
-        Err(Error::Command {
-            command: describe(args),
-            detail: output.stderr.trim().to_owned(),
-        })
+        Err(failed(args, &output.stderr))
     }
 }
 
@@ -120,10 +125,7 @@ pub(crate) fn grep(dir: &Path, args: &[&str]) -> Result<String, Error> {
         Some(0) => Ok(output.stdout),
         // No line matched.
         Some(1) => Ok(String::new()),
-        _ => Err(Error::Command {
-            command: describe(&all),
-            detail: output.stderr.trim().to_owned(),
-        }),
+        _ => Err(failed(&all, &output.stderr)),
     }
 }
 
@@ -142,16 +144,19 @@ pub(crate) fn toplevel(dir: &Path) -> Result<PathBuf, Error> {
     }
     // git found a repository and will not use it, as for one that another user owns.
     // Its own message says why and what to do about it.
-    Err(Error::Command {
-        command: describe(&args),
-        detail: output.stderr.trim().to_owned(),
-    })
+    Err(failed(&args, &output.stderr))
 }
 
 /// The value of a git configuration key, or `None` when it is unset.
 pub(crate) fn config(root: &Path, key: &str) -> Result<Option<String>, Error> {
-    let output = run(root, &["config", "--get", key])?;
-    Ok(output.success.then(|| output.stdout.trim().to_owned()))
+    let args = ["config", "--get", key];
+    let output = run(root, &args)?;
+    match output.code {
+        Some(0) => Ok(Some(output.stdout.trim().to_owned())),
+        // The exit status that git-config documents for a key that is not set.
+        Some(1) => Ok(None),
+        _ => Err(failed(&args, &output.stderr)),
+    }
 }
 
 /// An entry of the index.
@@ -181,10 +186,7 @@ pub(crate) fn tracked(root: &Path, paths: &[&str]) -> Result<Vec<Tracked>, Error
     if output.status.success() {
         Ok(parse_tracked(&output.stdout))
     } else {
-        Err(Error::Command {
-            command: describe(&args),
-            detail: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        })
+        Err(failed(&args, &String::from_utf8_lossy(&output.stderr)))
     }
 }
 
@@ -210,10 +212,7 @@ pub(crate) fn tracked_matching(
     if output.status.success() {
         Ok(parse_tracked(&output.stdout))
     } else {
-        Err(Error::Command {
-            command: describe(&args),
-            detail: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        })
+        Err(failed(&args, &String::from_utf8_lossy(&output.stderr)))
     }
 }
 
@@ -414,15 +413,64 @@ pub(crate) fn commit_id(root: &Path, rev: &str) -> Result<Option<String>, Error>
     ];
     let output = run(root, &args)?;
     let id = output.stdout.trim();
-    Ok((output.success && !id.is_empty()).then(|| id.to_owned()))
+    match output.code {
+        Some(0) if !id.is_empty() => Ok(Some(id.to_owned())),
+        // The exit status for a name that is no commit: epistem/git-absent-or-unreadable.md
+        Some(0 | 1) => Ok(None),
+        _ => Err(failed(&args, &output.stderr)),
+    }
+}
+
+/// Whether the commit `rev` has a file at `path` (relative to the repository root), or
+/// the index when `rev` is empty. A directory and a submodule are not files, and a path
+/// whose merge is not resolved has no file in the index.
+fn has_file(root: &Path, rev: &str, path: &str) -> Result<bool, Error> {
+    if rev.is_empty() {
+        let entries = tracked(root, &[path])?;
+        return Ok(entries
+            .iter()
+            .any(|entry| entry.stage == 0 && entry.path == path));
+    }
+    if commit_id(root, rev)?.is_none() {
+        return Ok(false);
+    }
+    // One entry for the path: `<mode> <type> <object>`, a tab, and the path.
+    let listed = run_ok(root, &["ls-tree", "-z", rev, "--", path])?;
+    Ok(nul_separated(&listed).iter().any(|entry| {
+        entry
+            .split_once('\t')
+            .is_some_and(|(kind, name)| name == path && kind.split(' ').nth(1) == Some("blob"))
+    }))
+}
+
+/// What a command that reads the file at `path` in `rev` stands for after it failed:
+/// `None` when there is no such file, and its failure when there is one. git exits the
+/// same way in both cases: epistem/git-absent-or-unreadable.md
+fn absent_or_failed<T>(
+    root: &Path,
+    rev: &str,
+    path: &str,
+    args: &[&str],
+    stderr: &[u8],
+) -> Result<Option<T>, Error> {
+    if has_file(root, rev, path)? {
+        Err(failed(args, &String::from_utf8_lossy(stderr)))
+    } else {
+        Ok(None)
+    }
 }
 
 /// The bytes of the file at `path` (relative to the repository root) as the commit `rev`
-/// has it, or `None` when the commit has no file there or the clone has no such commit.
+/// has it, or the index when `rev` is empty. `None` when there is no file at that path,
+/// or the clone has no such commit.
 pub(crate) fn blob_at(root: &Path, rev: &str, path: &str) -> Result<Option<Vec<u8>>, Error> {
     let spec = format!("{rev}:{path}");
-    let output = output(root, &["cat-file", "blob", &spec], &[])?;
-    Ok(output.status.success().then_some(output.stdout))
+    let args = ["cat-file", "blob", &spec];
+    let output = output(root, &args, &[])?;
+    if output.status.success() {
+        return Ok(Some(output.stdout));
+    }
+    absent_or_failed(root, rev, path, &args, &output.stderr)
 }
 
 /// The staged content of the file at `path`, or `None` when the index has no such file
@@ -434,14 +482,17 @@ pub(crate) fn staged_bytes(
     limit: usize,
 ) -> Result<Option<Vec<u8>>, Error> {
     let spec = format!(":{path}");
-    let size = run(root, &["cat-file", "-s", &spec])?;
-    let small = size.success
-        && size
-            .stdout
-            .trim()
-            .parse::<usize>()
-            .is_ok_and(|bytes| bytes <= limit);
-    if small {
+    let args = ["cat-file", "-s", &spec];
+    let size = run(root, &args)?;
+    if !size.success {
+        return absent_or_failed(root, "", path, &args, size.stderr.as_bytes());
+    }
+    if size
+        .stdout
+        .trim()
+        .parse::<usize>()
+        .is_ok_and(|bytes| bytes <= limit)
+    {
         blob_at(root, "", path)
     } else {
         Ok(None)
@@ -450,11 +501,15 @@ pub(crate) fn staged_bytes(
 
 /// The message of the commit `rev`, or `None` when the clone has no such commit.
 pub(crate) fn commit_message(root: &Path, rev: &str) -> Result<Option<Vec<u8>>, Error> {
-    let output = output(root, &["cat-file", "commit", rev], &[])?;
-    Ok(output
-        .status
-        .success()
-        .then(|| message_of(&output.stdout).to_vec()))
+    let args = ["cat-file", "commit", rev];
+    let output = output(root, &args, &[])?;
+    if output.status.success() {
+        Ok(Some(message_of(&output.stdout).to_vec()))
+    } else if commit_id(root, rev)?.is_none() {
+        Ok(None)
+    } else {
+        Err(failed(&args, &String::from_utf8_lossy(&output.stderr)))
+    }
 }
 
 /// The message in a raw commit object, which follows the first empty line. The header
@@ -550,9 +605,7 @@ pub(crate) fn object_id(
 /// The content of `path` (relative to the repository root) at `rev`, or `None` when the
 /// file does not exist there.
 pub(crate) fn file_at(root: &Path, rev: &str, path: &str) -> Result<Option<String>, Error> {
-    let spec = format!("{rev}:{path}");
-    let output = run(root, &["show", &spec])?;
-    Ok(output.success.then_some(output.stdout))
+    Ok(blob_at(root, rev, path)?.map(String::from_utf8_lossy_owned))
 }
 
 /// git commands for unit tests, cut off from the repository and the configuration of
@@ -720,5 +773,110 @@ mod tests {
         assert_eq!(git(&own, &["ls-files"]), "file.txt\n");
         assert_eq!(git(&hooked, &["rev-parse", "HEAD"]), head);
         assert_eq!(git(&hooked, &["ls-files"]), "");
+    }
+
+    /// A repository whose one commit holds `src/a.rs`, with `src/new.rs` staged.
+    fn repository() -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        git(&root, &["init", "--quiet"]);
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "a\n").unwrap();
+        git(&root, &["add", "src"]);
+        git(&root, &["commit", "--quiet", "--message", "first"]);
+        std::fs::write(root.join("src/new.rs"), "new\n").unwrap();
+        git(&root, &["add", "src/new.rs"]);
+        (temp, root)
+    }
+
+    #[test]
+    fn a_file_or_a_commit_that_is_not_there_is_none() {
+        let (_temp, root) = repository();
+        assert_eq!(
+            blob_at(&root, "HEAD", "src/a.rs").unwrap().as_deref(),
+            Some(&b"a\n"[..])
+        );
+        assert_eq!(
+            file_at(&root, "HEAD", "src/a.rs").unwrap().as_deref(),
+            Some("a\n")
+        );
+        assert_eq!(
+            blob_at(&root, "", "src/new.rs").unwrap().as_deref(),
+            Some(&b"new\n"[..])
+        );
+        let absent = [
+            ("HEAD", "src/b.rs"),
+            // A directory is not a file, and a staged file is not in the commit.
+            ("HEAD", "src"),
+            ("HEAD", "src/new.rs"),
+            ("nope", "src/a.rs"),
+            ("", "src/b.rs"),
+            ("", "src"),
+        ];
+        for (rev, path) in absent {
+            assert_eq!(blob_at(&root, rev, path).unwrap(), None, "{rev}:{path}");
+        }
+
+        let head = commit_id(&root, "HEAD").unwrap().unwrap();
+        assert_eq!(head.len(), 40, "{head}");
+        let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
+        for no_commit in ["nope", "", "--all", "a b", tree.trim()] {
+            assert_eq!(commit_id(&root, no_commit).unwrap(), None, "{no_commit}");
+            assert_eq!(commit_message(&root, no_commit).unwrap(), None);
+        }
+        assert_eq!(
+            commit_message(&root, &head).unwrap().as_deref(),
+            Some(&b"first\n"[..])
+        );
+
+        assert_eq!(staged_bytes(&root, "src/b.rs", 10).unwrap(), None);
+        // A file over the limit is not read.
+        assert_eq!(staged_bytes(&root, "src/new.rs", 3).unwrap(), None);
+        assert_eq!(
+            staged_bytes(&root, "src/new.rs", 4).unwrap().as_deref(),
+            Some(&b"new\n"[..])
+        );
+        assert_eq!(config(&root, "epistem.unset").unwrap(), None);
+    }
+
+    #[test]
+    fn a_repository_without_a_commit_has_no_file_at_head() {
+        let temp = tempfile::tempdir().unwrap();
+        git(temp.path(), &["init", "--quiet"]);
+        assert_eq!(commit_id(temp.path(), "HEAD").unwrap(), None);
+        assert_eq!(blob_at(temp.path(), "HEAD", "src/a.rs").unwrap(), None);
+    }
+
+    #[test]
+    fn a_file_that_git_cannot_read_is_a_failure_and_not_an_absent_file() {
+        let (_temp, root) = repository();
+        let id = git(&root, &["rev-parse", "HEAD:src/a.rs"]);
+        let (directory, name) = id.trim().split_at(2);
+        let object = root.join(".git/objects").join(directory).join(name);
+        let mut permissions = std::fs::metadata(&object).unwrap().permissions();
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "the file is in the test's own directory"
+        )]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&object, permissions).unwrap();
+        std::fs::write(&object, "not an object").unwrap();
+
+        for read in [
+            blob_at(&root, "HEAD", "src/a.rs").map(drop),
+            file_at(&root, "HEAD", "src/a.rs").map(drop),
+        ] {
+            let error = read.unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    Error::Command { command, detail }
+                        if command == "git cat-file blob HEAD:src/a.rs" && !detail.is_empty()
+                ),
+                "{error:?}"
+            );
+        }
+        // A path that the commit does not have is still told apart.
+        assert_eq!(blob_at(&root, "HEAD", "src/b.rs").unwrap(), None);
     }
 }

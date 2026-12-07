@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Measures two things about git commands that epistem uses to read a repository. The
-# records epistem/git-diff-writes-index.md and epistem/sha256-line-endings.md quote the
-# output.
+# Measures three things about git commands that epistem uses to read a repository. The
+# records epistem/git-diff-writes-index.md, epistem/sha256-line-endings.md, and
+# epistem/git-absent-or-unreadable.md quote the output.
 #
-# Usage: scripts/measure-git-reads.sh index|eol
+# Usage: scripts/measure-git-reads.sh index|eol|absent
 #
-#   index  which commands write the index of a repository after a tracked file's
-#          timestamp changed, and what each lists as changed
-#   eol    what git would store for a file that a checkout gave Windows line endings
+#   index   which commands write the index of a repository after a tracked file's
+#           timestamp changed, and what each lists as changed
+#   eol     what git would store for a file that a checkout gave Windows line endings
+#   absent  how git exits for a commit or a file that is not there, and for a file that
+#           it cannot read
 #
 # Every repository is made under one temporary directory, which is removed on exit.
 # git's global and system configuration are not read.
@@ -127,12 +129,62 @@ measure_eol() {
         "$(git count-objects | cut -d' ' -f1)"
 }
 
+# Runs a git command and prints its exit status and whether it printed anything on
+# standard output.
+exit_of() {
+    local label=$1 status=0 printed='no output'
+    shift
+    "$@" > "$work/out" 2> /dev/null || status=$?
+    if [[ -s $work/out ]]; then
+        printed='with output'
+    fi
+    printf '%s: exit %s, %s\n' "$label" "$status" "$printed"
+}
+
+measure_absent() {
+    mkdir src
+    printf 'a\n' > src/a.rs
+    git add src
+    git commit --quiet --message first
+    local blob
+    blob=$(git rev-parse HEAD:src/a.rs)
+
+    printf 'git rev-parse --verify --quiet <name>^{commit}:\n'
+    exit_of '  a commit' git rev-parse --verify --quiet --end-of-options 'HEAD^{commit}'
+    exit_of '  a name that is no commit' \
+        git rev-parse --verify --quiet --end-of-options 'nope^{commit}'
+    exit_of '  a file' git rev-parse --verify --quiet --end-of-options "$blob^{commit}"
+    mkdir "$work/elsewhere"
+    exit_of '  outside a repository' env GIT_CEILING_DIRECTORIES="$work" \
+        git -C "$work/elsewhere" rev-parse --verify --quiet --end-of-options 'HEAD^{commit}'
+
+    printf 'git cat-file blob <commit>:<path>:\n'
+    exit_of '  a file' git cat-file blob HEAD:src/a.rs
+    exit_of '  a path the commit does not have' git cat-file blob HEAD:src/b.rs
+    exit_of '  a directory' git cat-file blob HEAD:src
+    exit_of '  a name that is no commit' git cat-file blob nope:src/a.rs
+    exit_of '  a path the index does not have' git cat-file blob :src/b.rs
+
+    printf 'git ls-tree -z <commit> -- <path>:\n'
+    exit_of '  a file' git ls-tree -z HEAD -- src/a.rs
+    exit_of '  a path the commit does not have' git ls-tree -z HEAD -- src/b.rs
+
+    # The object of src/a.rs is written over, so that git cannot read the file.
+    local object=.git/objects/${blob:0:2}/${blob:2}
+    chmod u+w "$object"
+    printf 'not an object' > "$object"
+    printf 'a file whose object cannot be read:\n'
+    exit_of '  git cat-file blob' git cat-file blob HEAD:src/a.rs
+    exit_of '  git ls-tree' git ls-tree -z HEAD -- src/a.rs
+}
+
 printf 'git %s\n' "$(git version | cut -d' ' -f3)"
 case ${1-} in
     index) measure_index ;;
     eol) measure_eol ;;
+    absent) measure_absent ;;
     *)
-        printf 'usage: %s index|eol\n' "$0" >&2
+        printf 'usage: %s index|eol|absent\n' "$0" >&2
         exit 2
         ;;
 esac

@@ -40,6 +40,7 @@ on what it covers.
 - `epistem/eval-write-gate.md`: what the write gate sentence did in the eval, before it was reworded
 - `epistem/eval-write-invitation.md`: whether agents add notes without being asked to
 - `epistem/gemini-hook-contract.md`: how a Gemini CLI hook gets its message to the model
+- `epistem/git-absent-or-unreadable.md`: how git exits for an absent file or commit, and for a file it cannot read
 - `epistem/git-diff-writes-index.md`: which git commands write the index while epistem reads a repository
 - `epistem/git-hook-environment.md`: the repository variables git gives a commit hook, and what inherits them
 - `epistem/global-store-private-facts.md`: where a fact goes that cannot be committed to a project's repository
