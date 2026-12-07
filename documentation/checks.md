@@ -47,7 +47,8 @@ epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.
   formats of AWS, GitHub, Slack, Google, JSON Web Tokens, and keys with an `sk-` prefix.
   It has no rule for a generic `password = ...` assignment, which a quote of
   configuration code would match, and no way to suppress a finding. A URL passes when
-  its password part is a placeholder such as `PASSWORD`, `<password>`, or `$NAME`.
+  its password part is a placeholder such as `PASSWORD`, `<password>`, `$NAME`,
+  `{password}`, or `%s`.
 
 ## Budget
 

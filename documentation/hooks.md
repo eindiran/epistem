@@ -216,7 +216,8 @@ epistem check --strict --base "$(git merge-base origin/<branch> HEAD)"
   `git add epistem AGENTS.md`, and exits with 0.
 - A `source` stem's file has to be staged with the record, unless the stem has `rev` and
   reads a commit. A file that is in the work tree and not in the index is reported with
-  `git add <path>` as the fix.
+  `git add <path>` as the fix, and so is a file that matches the stem in the work tree
+  and not as it is staged.
 - A record and the block that lists it have to be staged together. When only one is,
   the `index-block` finding names the file to `git add`. A record added with
   `git add --intent-to-add` counts as not staged, as the commit leaves it out.
