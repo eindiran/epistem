@@ -141,12 +141,15 @@ pub(crate) fn revise(
     if let Some(recheck) = recheck {
         changes.push(Change::record_text("recheck", recheck, "confidence"));
     }
+    // The body is taken apart and compared with lines that end in `\n`. A file with
+    // Windows line endings gets them back when the body is written.
+    let unix = |body: &str| body.replace("\r\n", "\n");
     let body = if claim.is_some() || reason.is_some() {
-        let body = revised_body(&before.record.body, revision)?;
+        let body = revised_body(&unix(&before.record.body), revision)?;
         changes.push(Change::Body(body.clone()));
         body
     } else {
-        before.record.body.clone()
+        unix(&before.record.body)
     };
     stem::save(
         store,
@@ -156,7 +159,7 @@ pub(crate) fn revise(
         |record| {
             topic.is_none_or(|topic| record.topic == topic)
                 && recheck.is_none_or(|recheck| record.recheck == recheck)
-                && record.body == body.trim()
+                && unix(&record.body) == body.trim()
                 && record.stems == before.record.stems
         },
         today,
