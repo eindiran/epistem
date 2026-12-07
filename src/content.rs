@@ -328,12 +328,8 @@ fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
             Some(Cited::Message(_)) if has_stem_issues(file) => continue,
             _ => {}
         }
-        let hint = if reading.hints {
-            state::drift_hint(reading.root, &file.file_id, number, stem)
-        } else {
-            String::new()
-        };
-        let drift = match state::source_drift(reading.root, reading.repo, stem) {
+        let drift = state::drift_reasons(reading.root, reading.repo, &file.file_id, number, stem);
+        let drift = match drift {
             Ok(drift) => drift,
             Err(not_compared) => {
                 let check = match not_compared.missing {
@@ -363,12 +359,13 @@ fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
             ));
             continue;
         }
-        findings.extend(drift.into_iter().map(|drift| {
-            Finding::error(
-                Check::SourceDrift,
-                file.rel_path(),
-                format!("{label}: {drift}{hint}"),
-            )
+        findings.extend(drift.into_iter().map(|reason| {
+            let message = if reading.hints {
+                reason.to_string()
+            } else {
+                reason.text
+            };
+            Finding::error(Check::SourceDrift, file.rel_path(), message)
         }));
     }
     findings
@@ -411,13 +408,11 @@ fn premises(files: &[RecordFile], ids: &BTreeSet<&str>) -> Vec<Finding> {
 fn expiry(files: &[RecordFile], today: Date) -> Vec<Finding> {
     numbered(files)
         .filter_map(|(file, number, stem)| {
-            let expires = state::expired(stem, today)?;
-            let label = stem.label(number - 1);
-            let hint = state::refresh_hint(&file.file_id, number, stem);
+            let reason = state::expiry_reason(&file.file_id, number, stem, today)?;
             Some(Finding::warning(
                 Check::StemExpired,
                 file.rel_path(),
-                format!("{label}: expired on {expires}{hint}"),
+                reason.to_string(),
             ))
         })
         .collect()

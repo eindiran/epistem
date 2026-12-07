@@ -80,14 +80,12 @@ fn reasons(
                     State::Invalid => "invalid",
                     _ => "",
                 };
+                // Without the hint that says how to recheck, which `show` gives.
                 for reason in &assessment.reasons {
                     lines.push(if state.is_empty() {
-                        reason.clone()
+                        reason.text.clone()
                     } else {
-                        // The hint at the end says how to recheck, which `show` gives.
-                        let reason = reason.split(": run ").next().unwrap_or(reason);
-                        let reason = reason.split(": quote ").next().unwrap_or(reason);
-                        format!("{state}: {reason}")
+                        format!("{state}: {}", reason.text)
                     });
                 }
             }
