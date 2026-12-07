@@ -11,6 +11,7 @@ use std::path::Path;
 use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
+use crate::annex;
 use crate::date;
 use crate::error::Error;
 use crate::git;
@@ -137,6 +138,29 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         })
 }
 
+/// The digest that a `sha256` field holds for the file at `path`, which is relative to
+/// the root of the repository at `repo` and has `bytes` in this checkout.
+///
+/// A checkout can give a text file Windows line endings that git does not store
+/// (`core.autocrlf`, an `eol` attribute). The digest is then of the bytes with Unix line
+/// endings, so that it is the same in every checkout
+/// (`epistem/sha256-line-endings.md`). For any other file it is of the bytes.
+pub(crate) fn file_digest(repo: &Path, path: &str, bytes: &[u8]) -> Result<String, Error> {
+    if !bytes.windows(2).any(|pair| pair == b"\r\n") {
+        return Ok(sha256_hex(bytes));
+    }
+    let mut unix = Vec::with_capacity(bytes.len());
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte != b'\r' || bytes.get(index + 1) != Some(&b'\n') {
+            unix.push(*byte);
+        }
+    }
+    // git says what it would store by the id it gives the content.
+    let stored = git::object_id(repo, Some(path), bytes)?;
+    let converted = stored.is_some() && stored == git::object_id(repo, None, &unix)?;
+    Ok(sha256_hex(if converted { &unix } else { bytes }))
+}
+
 /// `stems` as evidence, in a fixed order and without their dates. The order of the stems
 /// is not evidence, and neither are the dates: a recheck that finds the same output or
 /// the same quote moves `observed` and `expires` and confirms what the stem already said.
@@ -192,12 +216,37 @@ pub(crate) enum Cited<'a> {
     Message(&'a str),
 }
 
+/// What a clone can lack of the things a stem cites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Missing {
+    /// The commit that the stem is pinned to, as in a shallow clone.
+    Commit,
+    /// The content of an annexed file, as in a clone that has not fetched it.
+    Content,
+}
+
 /// Why what a stem cites could not be read, in the words of a finding.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Unreadable {
-    /// Whether the clone lacks the commit, which says nothing about the stem.
-    pub(crate) no_commit: bool,
+    /// What the clone lacks, when that is why. It says nothing about the stem.
+    pub(crate) missing: Option<Missing>,
     pub(crate) message: String,
+}
+
+/// A stem that could not be compared with what it cites, because the clone lacks that.
+/// The stem is not known to be wrong.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NotCompared {
+    pub(crate) missing: Missing,
+    /// What is missing and how to get it, in the words of a finding.
+    pub(crate) message: String,
+}
+
+/// What to say about the annexed file at `path` when the clone lacks its content.
+pub(crate) fn no_content(path: &str) -> String {
+    format!(
+        "`{path}` is an annexed file whose content is not in this clone, so the stem cannot be compared with it: get it with `git annex get {path}`"
+    )
 }
 
 impl<'a> Cited<'a> {
@@ -246,26 +295,35 @@ impl<'a> Cited<'a> {
     /// tree or a copy of the index. Commits are read from the repository at `repo`.
     pub(crate) fn read(self, files: &Path, repo: &Path) -> Result<Vec<u8>, Unreadable> {
         let unreadable = |message: String| Unreadable {
-            no_commit: false,
+            missing: None,
             message,
         };
         let cannot_ask =
             |err: Error| unreadable(format!("{} cannot be read: {}", self.name(), err.chain()));
         let no_commit = |rev| Unreadable {
-            no_commit: true,
+            missing: Some(Missing::Commit),
             message: format!(
                 "commit {} is not in this clone, so the stem cannot be compared with it: fetch the commit, or cite one that the repository keeps",
                 short(rev)
             ),
         };
         match self {
-            Self::File(path) => fs::read(files.join(path)).map_err(|err| {
-                unreadable(if err.kind() == io::ErrorKind::NotFound {
-                    format!("`{path}` does not exist")
-                } else {
-                    format!("`{path}` cannot be read: {err}")
-                })
-            }),
+            Self::File(path) => {
+                let full = files.join(path);
+                let without_content = || Unreadable {
+                    missing: Some(Missing::Content),
+                    message: no_content(path),
+                };
+                match fs::read(&full) {
+                    Ok(bytes) if annex::is_pointer(&bytes) => Err(without_content()),
+                    Ok(bytes) => Ok(bytes),
+                    Err(_) if annex::is_link_without_content(&full) => Err(without_content()),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        Err(unreadable(format!("`{path}` does not exist")))
+                    }
+                    Err(err) => Err(unreadable(format!("`{path}` cannot be read: {err}"))),
+                }
+            }
             Self::FileAt { rev, path } => match git::blob_at(repo, rev, path) {
                 Ok(Some(bytes)) => Ok(bytes),
                 Ok(None) if git::is_commit(repo, rev).map_err(cannot_ask)? => Err(unreadable(
@@ -290,15 +348,23 @@ fn short(rev: &str) -> &str {
 /// for a stem that has neither a valid `path` nor a valid `rev`. `files` and `repo` are
 /// where [`Cited::read`] reads.
 ///
-/// Fails, with the reason, when the clone lacks the commit that the stem is pinned to.
-/// Nothing can be compared then, and the stem is not known to be wrong.
-pub(crate) fn source_drift(files: &Path, repo: &Path, stem: &Stem) -> Result<Vec<String>, String> {
+/// Fails, with the reason, when the clone lacks the commit that the stem is pinned to or
+/// the content of the annexed file that it cites. Nothing can be compared then, and the
+/// stem is not known to be wrong.
+pub(crate) fn source_drift(
+    files: &Path,
+    repo: &Path,
+    stem: &Stem,
+) -> Result<Vec<String>, NotCompared> {
     let Some(cited) = Cited::of(stem) else {
         return Ok(Vec::new());
     };
     let bytes = match cited.read(files, repo) {
         Ok(bytes) => bytes,
-        Err(unreadable) if unreadable.no_commit => return Err(unreadable.message),
+        Err(Unreadable {
+            missing: Some(missing),
+            message,
+        }) => return Err(NotCompared { missing, message }),
         Err(unreadable) => return Ok(vec![unreadable.message]),
     };
     let name = cited.name();
@@ -321,7 +387,14 @@ pub(crate) fn source_drift(files: &Path, repo: &Path, stem: &Stem) -> Result<Vec
         drift.push(format!("the `absent` text is in {name}"));
     }
     if let Some(recorded) = stem.text("sha256") {
-        let actual = sha256_hex(&bytes);
+        let mut actual = sha256_hex(&bytes);
+        // The digest may have been taken where the file has other line endings.
+        if !actual.eq_ignore_ascii_case(recorded)
+            && let Cited::File(path) = cited
+            && let Ok(stored) = file_digest(repo, path, &bytes)
+        {
+            actual = stored;
+        }
         if !actual.eq_ignore_ascii_case(recorded) {
             // A file at a commit never had another digest, so "now" would mislead.
             let now = if cited.rev().is_some() { "" } else { " now" };
@@ -591,7 +664,7 @@ fn assess_alone(root: &Path, file: &RecordFile, today: Date) -> Assessment {
                         .into_iter()
                         .map(|drift| format!("{label}: {drift}{fix}")),
                 ),
-                Err(no_commit) => reasons.push(format!("{label}: {no_commit}")),
+                Err(not_compared) => reasons.push(format!("{label}: {}", not_compared.message)),
             }
         }
         if let Some(expires) = expired(stem, today) {

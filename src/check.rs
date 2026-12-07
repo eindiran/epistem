@@ -23,7 +23,7 @@ use crate::record::{self, Scope, Stem};
 use crate::secrets;
 use crate::spelling;
 use crate::staged::Snapshot;
-use crate::state::{self, Cited};
+use crate::state::{self, Cited, Missing};
 use crate::store::{
     self, AGENTS_FILE, ARTIFACTS_DIR, RecordFile, STORE_DIR, Store, id_order, record_rel_path,
 };
@@ -94,6 +94,7 @@ pub(crate) const RECORD_LOCATION: &str = "record-location";
 pub(crate) const STEM_FIELD: &str = "stem-field";
 pub(crate) const SOURCE_DRIFT: &str = "source-drift";
 pub(crate) const COMMIT_MISSING: &str = "commit-missing";
+pub(crate) const CONTENT_MISSING: &str = "content-missing";
 pub(crate) const PREMISE_MISSING: &str = "premise-missing";
 pub(crate) const STEM_EXPIRED: &str = "stem-expired";
 pub(crate) const SECRET: &str = "secret";
@@ -200,7 +201,7 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     findings.extend(temporary_files(repo, staged)?);
     findings.extend(artifacts(repo.root(), &tracked, &files)?);
     findings.extend(confidence(repo.root(), &files, base, staged)?);
-    let docs = doc_sizes(repo, snapshot.as_ref(), base)?;
+    let docs = doc_sizes(repo, snapshot.as_ref(), base, &settings.doc_skip)?;
     findings.extend(docs.findings);
     findings.extend(pointers::check(
         repo.root(),
@@ -216,15 +217,16 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     }))
 }
 
-/// The line limits of the docs that git tracks outside the store, read from `snapshot`
-/// for a staged run and from the work tree otherwise. A doc is compared with `base`, by
-/// default `HEAD`, and is new in a repository with no commit.
+/// The line limits of the docs that git tracks outside the store and the paths in
+/// `skip`, read from `snapshot` for a staged run and from the work tree otherwise. A doc
+/// is compared with `base`, by default `HEAD`, and is new in a repository with no commit.
 fn doc_sizes(
     repo: &Store,
     snapshot: Option<&Snapshot>,
     base: Option<&str>,
+    skip: &[String],
 ) -> Result<docs::Checked, Error> {
-    let paths = docs::tracked(repo.root())?;
+    let paths = docs::tracked(repo.root(), skip)?;
     let files = match snapshot {
         Some(snapshot) => {
             let staged: Vec<&str> = paths.iter().map(String::as_str).collect();
@@ -235,7 +237,7 @@ fn doc_sizes(
     };
     let rev = base.unwrap_or(DEFAULT_BASE);
     let base = git::is_commit(repo.root(), rev)?.then_some(rev);
-    docs::check(files, repo.root(), &paths, base)
+    docs::check(files, repo.root(), &paths, base, snapshot.is_some())
 }
 
 /// Adds the staged record files that the snapshot could not export, because their names
@@ -369,60 +371,91 @@ pub(crate) fn refusal(what: &str, findings: &[Finding]) -> Error {
 /// in letter case. `None` for a file that can be committed, and for one that does not
 /// exist.
 pub(crate) fn uncommittable_reason(root: &Path, path: &str) -> Result<Option<String>, Error> {
+    Ok(uncommittable_reasons(root, &[path])?.pop().flatten())
+}
+
+/// [`uncommittable_reason`] for each of `paths`, in their order. git is asked about all
+/// of them at once.
+fn uncommittable_reasons(root: &Path, paths: &[&str]) -> Result<Vec<Option<String>>, Error> {
+    let mut reasons: Vec<Option<String>> = paths
+        .iter()
+        .map(|path| misnamed_reason(root, path))
+        .collect();
+    let ask: Vec<usize> = (0..paths.len())
+        .filter(|index| reasons[*index].is_none())
+        .collect();
+    let asked: Vec<&str> = ask.iter().map(|index| paths[*index]).collect();
+    for (index, ignored) in ask.into_iter().zip(git::ignored(root, &asked)?) {
+        let path = paths[index];
+        reasons[index] = match ignored {
+            git::Ignored::No => None,
+            git::Ignored::Yes => Some(format!(
+                "`{path}` is ignored by git, so no commit can hold it"
+            )),
+            // A path inside a submodule: a commit of this repository holds the
+            // submodule's commit and none of its files.
+            git::Ignored::Refused(why) => Some(format!(
+                "`{path}` cannot be in a commit of this repository: git says \"{why}\""
+            )),
+        };
+    }
+    Ok(reasons)
+}
+
+/// The reasons of [`uncommittable_reason`] that the file system shows, without git.
+fn misnamed_reason(root: &Path, path: &str) -> Option<String> {
     if Path::new(path)
         .components()
         .next()
         .is_some_and(|first| first.as_os_str() == ".git")
     {
-        return Ok(Some(format!(
-            "`{path}` is inside `.git/`, which no commit holds"
-        )));
+        return Some(format!("`{path}` is inside `.git/`, which no commit holds"));
     }
     if let (Ok(real_root), Ok(real)) = (root.canonicalize(), root.join(path).canonicalize())
         && !real.starts_with(&real_root)
     {
-        return Ok(Some(format!(
+        return Some(format!(
             "`{path}` leads outside the repository through a symbolic link"
-        )));
+        ));
     }
     // git holds the file under its real name, and a file system that tells letter cases
     // apart does not open it under another.
-    if let Some(reason) = spelling::misspelled(root, path) {
-        return Ok(Some(reason));
-    }
-    Ok(match git::is_ignored(root, path)? {
-        git::Ignored::No => None,
-        git::Ignored::Yes => Some(format!(
-            "`{path}` is ignored by git, so no commit can hold it"
-        )),
-        // A path inside a submodule: a commit of this repository holds the submodule's
-        // commit and none of its files.
-        git::Ignored::Refused(why) => Some(format!(
-            "`{path}` cannot be in a commit of this repository: git says \"{why}\""
-        )),
-    })
+    spelling::misspelled(root, path)
 }
 
 /// `source` stems that cite a file no commit can hold. See [`uncommittable_reason`]. A
 /// stem pinned to a commit cites a file that the commit holds.
 fn uncommittable(root: &Path, files: &[RecordFile]) -> Result<Vec<Finding>, Error> {
-    let mut findings = Vec::new();
-    for (file, label, stem) in stems(files) {
-        if stem.provenance != Some(Provenance::Source) {
-            continue;
-        }
-        let Some(Cited::File(path)) = Cited::of(stem) else {
-            continue;
-        };
-        if let Some(reason) = uncommittable_reason(root, path)? {
-            findings.push(Finding::error(
+    let cited: Vec<(&RecordFile, String, &str)> = stems(files)
+        .filter(|(_, _, stem)| stem.provenance == Some(Provenance::Source))
+        .filter_map(|(file, label, stem)| match Cited::of(stem)? {
+            Cited::File(path) => Some((file, label, path)),
+            Cited::FileAt { .. } | Cited::Message(_) => None,
+        })
+        .collect();
+    // Several stems can cite one file, which is asked about once.
+    let paths: Vec<&str> = cited
+        .iter()
+        .map(|(_, _, path)| *path)
+        .collect::<BTreeSet<&str>>()
+        .into_iter()
+        .collect();
+    let reasons: BTreeMap<&str, Option<String>> = paths
+        .iter()
+        .copied()
+        .zip(uncommittable_reasons(root, &paths)?)
+        .collect();
+    Ok(cited
+        .into_iter()
+        .filter_map(|(file, label, path)| {
+            let reason = reasons.get(path)?.as_ref()?;
+            Some(Finding::error(
                 STEM_FIELD,
                 file.rel_path(),
                 format!("{label}: {reason}"),
-            ));
-        }
-    }
-    Ok(findings)
+            ))
+        })
+        .collect())
 }
 
 /// The stems of every readable record, with the record's file and each stem's number,
@@ -466,8 +499,9 @@ fn format(files: &[RecordFile]) -> Vec<Finding> {
 }
 
 /// `source` stems that no longer match what they cite: the quote is gone, the hash
-/// differs, or a text that the stem says is absent is there. A stem pinned to a commit
-/// that the clone lacks is a warning, since nothing can be compared.
+/// differs, or a text that the stem says is absent is there. A stem is a warning when
+/// the clone lacks the commit it is pinned to or the content of the annexed file it
+/// cites, since nothing can be compared.
 fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (file, number, stem) in numbered(files) {
@@ -510,11 +544,15 @@ fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
         };
         let drift = match state::source_drift(reading.root, reading.repo, stem) {
             Ok(drift) => drift,
-            Err(no_commit) => {
+            Err(not_compared) => {
+                let check = match not_compared.missing {
+                    Missing::Commit => COMMIT_MISSING,
+                    Missing::Content => CONTENT_MISSING,
+                };
                 findings.push(Finding::warning(
-                    COMMIT_MISSING,
+                    check,
                     file.rel_path(),
-                    format!("{label}: {no_commit}"),
+                    format!("{label}: {}", not_compared.message),
                 ));
                 continue;
             }
@@ -654,7 +692,7 @@ fn temporary_files(repo: &Store, staged: bool) -> Result<Vec<Finding>, Error> {
     }
     let globs = [store::temporary_glob(""), store::temporary_glob(STORE_DIR)];
     let globs: Vec<&str> = globs.iter().map(String::as_str).collect();
-    let mut paths: Vec<String> = git::tracked_matching(repo.root(), &globs)?
+    let mut paths: Vec<String> = git::tracked_matching(repo.root(), &globs, &[])?
         .into_iter()
         .map(|file| file.path)
         .collect();
@@ -950,7 +988,7 @@ fn artifacts(
             // An unlocked annexed file is staged as a small text file that names the
             // content. It is already in the annex and only has to be locked again.
             let staged = git::file_at(root, "", &file.path)?.unwrap_or_default();
-            if staged.starts_with(ANNEX_POINTER) {
+            if annex::is_pointer(staged.as_bytes()) {
                 format!(
                     "an unlocked annexed file: lock it with `git annex lock {}`",
                     file.path
@@ -1015,9 +1053,6 @@ fn artifacts(
     }
     Ok(findings)
 }
-
-/// How the staged content of an unlocked annexed file starts.
-const ANNEX_POINTER: &str = "/annex/objects/";
 
 /// The end of a finding about a git-annex that cannot be used. Changing the machine's
 /// packages is not something an agent should do to make a check pass.

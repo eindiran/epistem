@@ -19,6 +19,10 @@ pub(crate) struct Config {
     /// does not search: the ones that hold names of records as data, such as test
     /// fixtures.
     pub(crate) pointer_skip: Vec<String>,
+    /// Files and directories, relative to the repository root, that `doc-size` leaves
+    /// out: Markdown that the repository holds and does not write, such as a vendored
+    /// library's.
+    pub(crate) doc_skip: Vec<String>,
 }
 
 impl Default for Config {
@@ -26,6 +30,7 @@ impl Default for Config {
         Self {
             max_index_lines: DEFAULT_MAX_INDEX_LINES,
             pointer_skip: Vec::new(),
+            doc_skip: Vec::new(),
         }
     }
 }
@@ -58,7 +63,7 @@ fn parse(text: &str) -> Result<Config, String> {
                 "{file}: `{name}` must be a table such as `[budget]`"
             ));
         };
-        if !matches!(name.as_str(), "budget" | "pointers") {
+        if !matches!(name.as_str(), "budget" | "pointers" | "docs") {
             return Err(format!("{file}: unknown table `{name}`"));
         }
         for (key, value) in settings {
@@ -74,12 +79,18 @@ fn parse(text: &str) -> Result<Config, String> {
                         }
                     };
                 }
-                ("pointers", "skip") => {
-                    config.pointer_skip = paths(value).ok_or_else(|| {
+                ("pointers" | "docs", "skip") => {
+                    let skip = paths(value).ok_or_else(|| {
                         format!(
-                            "{file}: `pointers.skip` must be a list of paths relative to the repository root, such as [\"tests/\"]"
+                            "{file}: `{name}.skip` must be a list of paths relative to the repository root, such as [\"{}\"]",
+                            if name == "docs" { "vendor/" } else { "tests/" }
                         )
                     })?;
+                    if name == "docs" {
+                        config.doc_skip = skip;
+                    } else {
+                        config.pointer_skip = skip;
+                    }
                 }
                 _ => return Err(format!("{file}: unknown key `{name}.{key}`")),
             }
@@ -158,6 +169,25 @@ mod tests {
         assert_eq!(
             parse("[pointers]\nignore = []\n").unwrap_err(),
             "epistem/config.toml: unknown key `pointers.ignore`"
+        );
+    }
+
+    #[test]
+    fn skip_lists_the_paths_that_have_no_line_limit() {
+        assert_eq!(
+            parse("[docs]\nskip = [\"vendor/\", \"CHANGELOG.md\"]\n"),
+            Ok(Config {
+                doc_skip: vec!["vendor/".to_owned(), "CHANGELOG.md".to_owned()],
+                ..Config::default()
+            })
+        );
+        assert_eq!(
+            parse("[docs]\nskip = [\"/vendor\"]\n").unwrap_err(),
+            "epistem/config.toml: `docs.skip` must be a list of paths relative to the repository root, such as [\"vendor/\"]"
+        );
+        assert_eq!(
+            parse("[docs]\nlines = 300\n").unwrap_err(),
+            "epistem/config.toml: unknown key `docs.lines`"
         );
     }
 

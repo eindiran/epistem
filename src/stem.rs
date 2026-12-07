@@ -11,6 +11,7 @@ use std::io::Write;
 
 use jiff::civil::Date;
 
+use crate::annex;
 use crate::check;
 use crate::date;
 use crate::edit::{self, Change, Written};
@@ -108,7 +109,23 @@ fn read_cited(store: &Store, cited: Cited) -> Result<Vec<u8>, Error> {
         )));
     }
     let full = store.root().join(path);
-    fs::read(&full).map_err(|source| Error::Read { path: full, source })
+    if annex::is_link_without_content(&full) {
+        return Err(invalid(state::no_content(path)));
+    }
+    let bytes = fs::read(&full).map_err(|source| Error::Read { path: full, source })?;
+    if annex::is_pointer(&bytes) {
+        return Err(invalid(state::no_content(path)));
+    }
+    Ok(bytes)
+}
+
+/// The digest that a `sha256` field holds for what `cited` names.
+fn digest(store: &Store, cited: Cited) -> Result<String, Error> {
+    let bytes = read_cited(store, cited)?;
+    match cited {
+        Cited::File(path) => state::file_digest(store.root(), path, &bytes),
+        Cited::FileAt { .. } | Cited::Message(_) => Ok(state::sha256_hex(&bytes)),
+    }
 }
 
 /// The text of `lines` in what `cited` names. One line is given without its indentation.
@@ -278,7 +295,7 @@ fn complete_fields(
         let file = cited
             .filter(|cited| !matches!(cited, Cited::Message(_)))
             .ok_or_else(|| invalid("`sha256=auto` needs `path=<file>`".to_owned()))?;
-        computed.push(("sha256", state::sha256_hex(&read_cited(store, file)?)));
+        computed.push(("sha256", digest(store, file)?));
     }
     for (name, value) in computed {
         fields.insert(name.to_owned(), value);
@@ -765,7 +782,6 @@ fn recheck_source(
     {
         return Err(invalid(format!("{label}: {reason}")));
     }
-    let digest = || Ok::<_, Error>(state::sha256_hex(&read_cited(store, cited)?));
     let has_quote = stem.text("quote").is_some();
     let only_digest = state::holds_only_a_digest(stem);
     let mut fields = Vec::new();
@@ -807,16 +823,22 @@ fn recheck_source(
         }
         let mut confirmed = confirmed;
         if let Some(recorded) = stem.text("sha256") {
-            let actual = digest()?;
-            // The file changed outside the quoted lines.
-            confirmed = confirmed && actual.eq_ignore_ascii_case(recorded);
-            fields.push(("sha256", actual));
+            let actual = digest(store, cited)?;
+            // A digest of the bytes as this checkout has them matches as well, and is
+            // then left as it is.
+            let same = actual.eq_ignore_ascii_case(recorded)
+                || state::sha256_hex(&read_cited(store, cited)?).eq_ignore_ascii_case(recorded);
+            if !same {
+                // The file changed outside the quoted lines.
+                confirmed = false;
+                fields.push(("sha256", actual));
+            }
         }
         return Ok(Some(Found { fields, confirmed }));
     }
 
     let drift = state::source_drift(store.root(), store.root(), stem)
-        .map_err(|no_commit| invalid(format!("{label}: {no_commit}")))?;
+        .map_err(|not_compared| invalid(format!("{label}: {}", not_compared.message)))?;
     if drift.is_empty() {
         say(out, &format!("{label}: {name} still matches"))?;
         return Ok(Some(Found {
@@ -850,7 +872,7 @@ fn recheck_source(
         )?;
         return Ok(None);
     }
-    fields.push(("sha256", digest()?));
+    fields.push(("sha256", digest(store, cited)?));
     Ok(Some(Found {
         fields,
         confirmed: false,

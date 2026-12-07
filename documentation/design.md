@@ -116,7 +116,7 @@ and staleness rules are not.
 | `observed`, `expires` | A date as `YYYY-MM-DD`, in a string or as a bare TOML date. A stem is valid through `expires`, which may not be before `observed`. `observed` may be at most one day after today, for a writer whose time zone is ahead of the checker's |
 | `assessed` | A date in the same form, at most one day after today and not before the `observed` of a stem |
 | `samples` | An integer of at least 1 |
-| `sha256` | 64 hexadecimal characters, in either case |
+| `sha256` | 64 hexadecimal characters, in either case: the digest of the file's bytes, taken with Unix line endings where a checkout gave the file Windows ones that git does not store (`epistem/sha256-line-endings.md`) |
 | `rev` | A full commit id: 40 hexadecimal characters, or 64 in a SHA-256 repository. `epistem stem add` writes it from any revision |
 | `path` | Relative to the repository root, with no `..` component, spelled in the letter case of the file's name. Not in the store, in `.git/`, ignored by git, or behind a symbolic link that leaves the repository, since no commit can hold those |
 | `artifact` | Relative to the store directory, under `.artifacts/` |

@@ -5,6 +5,7 @@
 //! a warning when it does not. An error on every doc that was long already would get
 //! them all tagged.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -52,9 +53,13 @@ fn is_doc(path: &str) -> bool {
         && !dirs.iter().any(|dir| dir.starts_with('.'))
 }
 
-/// The docs that git tracks in the repository at `root`, as paths relative to it.
-pub(crate) fn tracked(root: &Path) -> Result<Vec<String>, Error> {
-    let mut paths: Vec<String> = git::tracked_matching(root, &["**/*.md"])?
+/// The Markdown files that git tracks, as a glob pattern.
+const MARKDOWN: &str = "**/*.md";
+
+/// The docs that git tracks in the repository at `root`, as paths relative to it. The
+/// files at or under a path in `skip` are left out.
+pub(crate) fn tracked(root: &Path, skip: &[String]) -> Result<Vec<String>, Error> {
+    let mut paths: Vec<String> = git::tracked_matching(root, &[MARKDOWN], skip)?
         .into_iter()
         // A regular file with no merge to resolve. A symbolic link would count the
         // lines of the file it leads to a second time.
@@ -146,18 +151,31 @@ fn too_many(exempt: usize, checked: usize) -> bool {
     exempt > MAX_EXEMPT_DOCS || (exempt > 1 && exempt * MAX_EXEMPT_DOCS_ONE_IN > checked)
 }
 
-/// Checks the docs at `paths`. Each is read under `files`, which is the work tree or a
-/// copy of the index, and compared with what the commit `base` of the repository at
-/// `repo` has. `base` is `None` in a repository with no such commit, where every doc is
-/// new.
+/// How long a doc was at the base commit.
+struct Before<'a> {
+    lines: usize,
+    rev: &'a str,
+    /// The path it had there, when it was moved since.
+    moved_from: Option<String>,
+}
+
+/// Checks the docs at `paths`. Each is read under `files`, which is the work tree, or a
+/// copy of the index when `staged`, and compared with what the commit `base` of the
+/// repository at `repo` has. A doc that was moved since `base` is compared with the file
+/// it was there. `base` is `None` in a repository with no such commit, where every doc
+/// is new.
 pub(crate) fn check(
     files: &Path,
     repo: &Path,
     paths: &[String],
     base: Option<&str>,
+    staged: bool,
 ) -> Result<Checked, Error> {
     let mut checked = Checked::default();
     let mut read = 0;
+    // The new path of each moved doc and its old one. git is asked only when a doc over
+    // its limit is not at `base` under its own path.
+    let mut moved: Option<BTreeMap<String, String>> = None;
     for path in paths {
         // A tracked file that the work tree no longer has is not there to be long.
         let Ok(bytes) = fs::read(files.join(path)) else {
@@ -186,23 +204,57 @@ pub(crate) fn check(
             continue;
         }
         let over = format!("over the limit of {limit} for {kind}");
-        let before = match base {
-            Some(rev) => git::blob_at(repo, rev, path)?.map(|bytes| (line_count(&bytes), rev)),
-            None => None,
-        };
+        let mut before = None;
+        if let Some(rev) = base {
+            let mut moved_from = None;
+            let mut bytes = git::blob_at(repo, rev, path)?;
+            if bytes.is_none() {
+                if moved.is_none() {
+                    moved = Some(
+                        git::renamed_since(repo, rev, &[MARKDOWN], staged)?
+                            .into_iter()
+                            .map(|(old, new)| (new, old))
+                            .collect(),
+                    );
+                }
+                moved_from = moved.as_ref().and_then(|moved| moved.get(path)).cloned();
+                if let Some(old) = &moved_from {
+                    bytes = git::blob_at(repo, rev, old)?;
+                }
+            }
+            before = bytes.map(|bytes| Before {
+                lines: line_count(&bytes),
+                rev,
+                moved_from,
+            });
+        }
         checked.findings.push(match before {
-            Some((before, rev)) if lines > before => Finding::error(
-                DOC_SIZE,
-                path.as_str(),
-                format!("{lines} lines, {over}, up from {before} at {rev}: {ADVICE}"),
-            ),
-            Some((_, rev)) => Finding::warning(
-                DOC_SIZE,
-                path.as_str(),
-                format!(
-                    "{lines} lines, {over}. It did not grow since {rev}, and adding to it is an error: {ADVICE}"
-                ),
-            ),
+            Some(before) if lines > before.lines => {
+                let was = before
+                    .moved_from
+                    .map_or_default(|old| format!(" as `{old}`"));
+                Finding::error(
+                    DOC_SIZE,
+                    path.as_str(),
+                    format!(
+                        "{lines} lines, {over}, up from {}{was} at {}: {ADVICE}",
+                        before.lines, before.rev
+                    ),
+                )
+            }
+            Some(before) => {
+                let was = before
+                    .moved_from
+                    .map_or_default(|old| format!(", where it was `{old}`"));
+                Finding::warning(
+                    DOC_SIZE,
+                    path.as_str(),
+                    format!(
+                        "{lines} lines, {over}. It did not grow since {}{was}, and adding to it is an error: {ADVICE}",
+                        before.rev
+                    ),
+                )
+            }
             None => Finding::error(
                 DOC_SIZE,
                 path.as_str(),
