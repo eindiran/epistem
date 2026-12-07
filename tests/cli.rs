@@ -80,6 +80,32 @@ struct Repo {
     today: String,
 }
 
+/// Lets the owner write every directory under `dir`. A directory that cannot be written
+/// cannot be emptied.
+fn make_writable(dir: &Path) {
+    let Ok(metadata) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !metadata.is_dir() {
+        return;
+    }
+    let mut permissions = metadata.permissions();
+    permissions.set_mode(permissions.mode() | 0o700);
+    // What cannot be changed is left where it is, as it was before.
+    let _ = fs::set_permissions(dir, permissions);
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        make_writable(&entry.path());
+    }
+}
+
+impl Drop for Repo {
+    /// git-annex takes write permission from the directories of its objects, and the
+    /// temporary directory would stay behind with them in it.
+    fn drop(&mut self) {
+        make_writable(self.temp.path());
+    }
+}
+
 impl Repo {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
@@ -120,14 +146,37 @@ impl Repo {
         for name in GIT_LOCAL_ENV {
             command.env_remove(name);
         }
+        // What the person who runs the tests has set for their own work: a trace of
+        // every git command, a directory of hook templates, a time to wait for a lock.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_TRACE") {
+                command.env_remove(name);
+            }
+        }
         command
+            .env_remove("GIT_TEMPLATE_DIR")
+            .env_remove("EPISTEM_LOCK_TIMEOUT")
             .env("HOME", self.base().join("home"))
+            // Where git looks for a user's ignore and attributes files.
+            .env("XDG_CONFIG_HOME", self.base().join("home/.config"))
+            // git does not look for a repository above the test's directory.
+            .env("GIT_CEILING_DIRECTORIES", self.base())
             .env("GIT_CONFIG_GLOBAL", self.base().join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("EPISTEM_TODAY", &self.today);
     }
 
+    /// Makes an empty store without git-annex, which only artifacts need. `epistem
+    /// init` sets git-annex up as well, and its filter and hook then run in every
+    /// later git command of the test.
+    #[track_caller]
+    fn store(&self) {
+        fs::create_dir(self.root.join("epistem")).unwrap();
+        self.ok(&["index"]);
+    }
+
     /// Runs git in the repository and returns its standard output. Panics on failure.
+    #[track_caller]
     fn git(&self, args: &[&str]) -> String {
         let mut command = Command::new("git");
         command.arg("-C").arg(&self.root).args(args);
@@ -219,28 +268,33 @@ impl Repo {
     }
 
     /// Runs `epistem` and requires it to exit with 0.
+    #[track_caller]
     fn ok(&self, args: &[&str]) -> Run {
         let run = self.epistem(args);
         assert_eq!(run.code, 0, "epistem {args:?}: {run:?}");
         run
     }
 
+    #[track_caller]
     fn write(&self, path: &str, content: &str) {
         let full = self.root.join(path);
         fs::create_dir_all(full.parent().unwrap()).unwrap();
         fs::write(full, content).unwrap();
     }
 
+    #[track_caller]
     fn read(&self, path: &str) -> String {
         fs::read_to_string(self.root.join(path)).unwrap()
     }
 
+    #[track_caller]
     fn commit_all(&self, message: &str) {
         self.git(&["add", "--all"]);
         self.git(&["commit", "--quiet", "--message", message]);
     }
 
     /// Writes a record and regenerates the index.
+    #[track_caller]
     fn record(&self, id: &str, stems: &str) {
         self.write(
             &format!("epistem/{id}.md"),
@@ -250,6 +304,7 @@ impl Repo {
     }
 
     /// Adds `bytes` as the artifact `capture.bin` of `record` and returns its key.
+    #[track_caller]
     fn add_artifact(&self, record: &str, bytes: &[u8]) -> String {
         // An artifact is evidence for a record that exists.
         if !self.root.join(format!("epistem/{record}.md")).exists() {
@@ -764,7 +819,7 @@ fn a_store_without_artifacts_is_checked_without_git_annex() {
 #[test]
 fn changed_stems_with_the_same_confidence_are_an_error() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.record("batch-limit", &command_stem("batch: 100", "2026-12-01"));
     assert_eq!(
         repo.ok(&["check"]).stdout,
@@ -829,7 +884,7 @@ fn changed_stems_with_the_same_confidence_are_an_error() {
 #[test]
 fn a_quote_that_left_its_file_fails_the_check_and_marks_the_record() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.write("src/limits.py", "MAX_BATCH = 100\n");
     repo.record(
         "batch-limit",
@@ -863,7 +918,7 @@ fn a_quote_that_left_its_file_fails_the_check_and_marks_the_record() {
 #[test]
 fn a_stem_past_its_expiry_date_is_a_warning() {
     let mut repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.record("batch-limit", &command_stem("batch: 50", "2026-12-01"));
     assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
 
@@ -883,7 +938,7 @@ fn a_stem_past_its_expiry_date_is_a_warning() {
 #[test]
 fn record_errors_of_every_kind_are_reported_in_one_run() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     let token = format!("ghp_{}", "a".repeat(36));
     repo.record(
         "leaky",
@@ -971,7 +1026,7 @@ fn commands_work_from_a_subdirectory_a_worktree_and_with_root() {
 #[test]
 fn new_refuses_a_bad_id_and_an_existing_record() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     let bad = repo.epistem(&["new", "Sleep_Current", "--topic", "t", "--draft"]);
     assert_eq!(bad.code, 2, "{bad:?}");
     assert!(bad.stderr.contains("is not a valid record id"), "{bad:?}");
@@ -1116,7 +1171,7 @@ fn a_clone_inherits_the_store_settings_and_fetches_from_its_origin() {
 #[test]
 fn a_record_inferred_only_from_a_guess_is_a_hypothesis() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.record("guess", "");
     repo.record(
         "conclusion",
@@ -1167,7 +1222,7 @@ fn marker_lines_shown_in_a_code_fence_are_left_alone() {
 #[test]
 fn a_source_stem_that_cites_its_own_record_is_an_error() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.record(
         "self-proof",
         &source_stem("epistem/self-proof.md", "The claim of self-proof."),
@@ -1213,7 +1268,7 @@ fn a_markdown_file_in_a_subdirectory_of_the_store_is_an_error() {
 #[test]
 fn a_placeholder_password_in_a_quoted_url_passes_the_check() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     let stem = |url: &str| {
         format!(
             "\n[[stem]]\nprovenance = \"document\"\ntitle = \"Deployment guide\"\nrevision = \"3\"\nlocator = \"Database\"\nquote = \"DATABASE_URL={url}\"\nobserved = \"2026-11-14\"\n"
@@ -1237,7 +1292,7 @@ fn a_placeholder_password_in_a_quoted_url_passes_the_check() {
 #[test]
 fn impossible_stem_dates_are_errors() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     let stem = "\n[[stem]]\nprovenance = \"command\"\nrun = \"paylane limits\"\noutput = \"batch: 50\"\nobserved = \"2027-01-01\"\nexpires = \"2026-12-01\"\n";
     repo.record("batch-limit", stem);
 
@@ -1352,7 +1407,7 @@ fn records_come_in_id_order_in_list_index_and_check() {
 #[test]
 fn the_topic_limit_does_not_depend_on_the_length_of_the_id() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     let id = "a-record-whose-id-is-forty-characters-xx";
     let with_topic = |topic: &str| {
         repo.write(
@@ -1432,7 +1487,7 @@ const RECHECK_LINE: &str = "Fix these, then run `epistem check` again and fix wh
 /// A store with one committed record, and that record's text.
 fn committed_store() -> (Repo, String) {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.record("batch-limit", &command_stem("batch: 100", "2026-12-01"));
     repo.commit_all("add the record");
     let text = repo.read("epistem/batch-limit.md");
@@ -1521,7 +1576,7 @@ fn the_staged_check_reports_a_misplaced_file_only_once_it_is_staged() {
 #[test]
 fn the_staged_check_reads_cited_files_and_the_block_from_the_index() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.write("src/limits.py", "MAX_BATCH = 50\n");
     repo.record(
         "batch-limit",
@@ -1762,7 +1817,7 @@ fn a_repository_without_a_store_passes_the_check() {
 #[test]
 fn findings_are_printed_as_json_and_a_strict_run_fails_on_a_warning() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.record("batch-limit", &command_stem("batch: 100", "2026-11-01"));
 
     let json = repo.ok(&["check", "--format", "json"]);
@@ -1953,7 +2008,7 @@ fn list_can_be_limited_to_one_state() {
 #[test]
 fn a_judgment_older_than_the_evidence_is_an_error() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     // The stem was observed on 2026-11-01.
     let text = record_text(
         "batch-limit",
@@ -2002,6 +2057,8 @@ const HOOK_BLOCK: &str = "# epistem:begin\nepistem check --staged || exit $?\n# 
 #[test]
 fn the_git_hook_is_installed_next_to_what_is_there_and_removed_again() {
     let (repo, valid) = committed_store();
+    // git-annex has a pre-commit hook of its own.
+    repo.ok(&["init"]);
     let hook_path = ".git/hooks/pre-commit";
     let before = repo.read(hook_path);
     assert!(before.contains(ANNEX_HOOK_LINE), "{before}");
@@ -2160,7 +2217,7 @@ fn judge_again(id: &str) -> String {
 #[test]
 fn a_source_stem_is_added_by_quoting_lines_of_the_file() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     // Line 2 needs escapes in a basic TOML string, which is where hand-written stems fail.
     let pattern = r#"ORDER_ID = re.compile(r"^ord-(\d{6})\s*\"?$")"#;
     repo.write(
@@ -2243,7 +2300,7 @@ fn a_source_stem_is_added_by_quoting_lines_of_the_file() {
 #[test]
 fn a_command_stem_takes_its_output_from_standard_input() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.ok(&[
         "new",
         "git-version",
@@ -2304,7 +2361,7 @@ fn a_command_stem_takes_its_output_from_standard_input() {
 #[test]
 fn a_stem_that_would_be_invalid_is_not_added() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.ok(&[
         "new",
         "policy",
@@ -2376,7 +2433,7 @@ fn a_stem_that_would_be_invalid_is_not_added() {
 /// which is not the period a new stem gets.
 fn store_with_an_expired_stem(assessed: Option<&str>) -> Repo {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     let stem = command_stem("batch: 100", "2026-10-16").replace("2026-11-01", "2026-09-01");
     let mut text = record_text("batch-limit", "medium", &stem);
     if let Some(day) = assessed {
@@ -2515,7 +2572,7 @@ fn a_recheck_that_finds_other_output_changes_nothing_until_it_is_accepted() {
 #[test]
 fn a_source_stem_is_rechecked_against_its_file_and_quoted_again_from_lines() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.write("src/limits.py", "# limits\nMAX_BATCH = 50\n");
     repo.record(
         "batch-limit",
@@ -2564,7 +2621,7 @@ fn a_source_stem_is_rechecked_against_its_file_and_quoted_again_from_lines() {
 #[test]
 fn a_digest_is_recorded_again_only_when_accepted() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.write("data/table.bin", "first");
     repo.ok(&["new", "table", "--topic", "the lookup table", "--draft"]);
     repo.ok(&[
@@ -2604,7 +2661,7 @@ fn a_digest_is_recorded_again_only_when_accepted() {
 #[test]
 fn the_stem_to_refresh_has_to_be_one_that_a_command_can_recheck() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.write("src/limits.py", "MAX_BATCH = 50\n");
     let stems = format!(
         "{}{}\n[[stem]]\nprovenance = \"record\"\nid = \"other\"\n",
@@ -2645,7 +2702,7 @@ fn the_stem_to_refresh_has_to_be_one_that_a_command_can_recheck() {
 #[test]
 fn assess_dates_the_judgment_and_can_change_the_confidence() {
     let mut repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.record("batch-limit", "");
     let before = repo.read("epistem/batch-limit.md");
     // The digest of a record with no stems: the start of the SHA-256 of nothing.
@@ -2734,7 +2791,7 @@ fn list_shows_the_records_that_cite_a_file() {
 #[test]
 fn a_hypothesis_is_recorded_in_one_command() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     let created = repo.ok(&[
         "new",
         "retry-cause",
@@ -2772,7 +2829,7 @@ fn a_hypothesis_is_recorded_in_one_command() {
 #[test]
 fn front_matter_that_does_not_parse_says_how_to_write_the_text() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     let stem = "\n[[stem]]\nprovenance = \"source\"\npath = \"src/a.py\"\nquote = \"re.compile(r\"^ord-(\\d{6})\")\"\n";
     repo.write("epistem/order-id.md", &record_text("order-id", "low", stem));
     let run = repo.epistem(&["check"]);
@@ -2861,7 +2918,7 @@ fn artifact_add_takes_a_path_from_the_repository_root_in_any_directory() {
 #[test]
 fn new_asks_for_what_a_record_needs_before_it_writes_anything() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     let complete = [
         "new",
         "retry-cause",
@@ -2976,9 +3033,10 @@ fn a_recheck_that_confirms_the_evidence_does_not_send_the_writer_to_the_body() {
 }
 
 /// A store with one complete record `r` and no stems, not yet committed.
+#[track_caller]
 fn store_with_r() -> Repo {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.ok(&[
         "new",
         "r",
@@ -2991,6 +3049,14 @@ fn store_with_r() -> Repo {
         "--claim",
         "C.",
     ]);
+    repo
+}
+
+/// [`store_with_r`] with git-annex set up, which a test that adds an artifact needs.
+#[track_caller]
+fn annexed_store_with_r() -> Repo {
+    let repo = store_with_r();
+    repo.ok(&["init"]);
     repo
 }
 
@@ -3636,7 +3702,7 @@ fn output_that_is_not_text_is_not_recorded() {
 #[test]
 fn a_judgment_is_dated_no_earlier_than_the_evidence() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     // Observed by a writer whose date is a day ahead of this one.
     let stem = "\n[[stem]]\nprovenance = \"command\"\nrun = \"paylane limits\"\noutput = \"50\"\nobserved = \"2026-11-15\"\nexpires = \"2026-12-15\"\n";
     repo.record("ahead", stem);
@@ -4272,7 +4338,7 @@ fn a_drifted_digest_is_recorded_again_with_accept_and_not_with_lines() {
 #[test]
 fn a_file_with_windows_line_endings_keeps_them() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     let record = record_text("r", "low", &command_stem("batch: 100", "2026-12-01"));
     repo.write("epistem/r.md", &record.replace('\n', "\r\n"));
     let agents = repo.read("AGENTS.md");
@@ -4351,7 +4417,7 @@ fn the_staged_check_skips_intent_to_add_and_names_unmerged_paths() {
 
 #[test]
 fn an_artifact_needs_a_record_and_is_reported_until_a_stem_cites_it() {
-    let repo = store_with_r();
+    let repo = annexed_store_with_r();
     let source = repo.base().join("capture.bin");
     fs::write(&source, b"capture bytes").unwrap();
     let source = source.to_str().unwrap();
@@ -4387,7 +4453,7 @@ fn an_artifact_needs_a_record_and_is_reported_until_a_stem_cites_it() {
 
 #[test]
 fn messages_name_the_actual_problem() {
-    let repo = store_with_r();
+    let repo = annexed_store_with_r();
     let empty_name = repo.epistem(&["stem", "add", "r", "command", "=x", "output=o"]);
     assert_eq!(empty_name.code, 2, "{empty_name:?}");
     assert!(
@@ -4490,7 +4556,7 @@ fn silent_annex(repo: &Repo) -> PathBuf {
 
 #[test]
 fn a_git_annex_run_that_adds_nothing_is_a_failure_with_its_own_message() {
-    let mut repo = store_with_r();
+    let mut repo = annexed_store_with_r();
     repo.git(&["config", "annex.dotfiles", "true"]);
     let source = repo.base().join("capture.bin");
     fs::write(&source, b"capture bytes").unwrap();
@@ -4518,7 +4584,7 @@ fn a_git_annex_run_that_adds_nothing_is_a_failure_with_its_own_message() {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_artifact_with_a_name_that_is_not_ascii_is_added_in_any_locale() {
-    let repo = store_with_r();
+    let repo = annexed_store_with_r();
     let source = repo.base().join("na\u{ef}ve.png");
     fs::write(&source, b"image bytes").unwrap();
     for locale in ["C", "POSIX", "en_US.UTF-8"] {
@@ -4629,7 +4695,7 @@ fn a_record_file_whose_name_is_not_utf8_is_a_finding_in_both_modes() {
 
 #[test]
 fn a_writer_says_that_it_waits_for_the_lock_and_gives_up_after_the_limit() {
-    let repo = store_with_r();
+    let repo = annexed_store_with_r();
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -5123,7 +5189,7 @@ fn the_help_of_stem_add_says_what_goes_in_a_script() {
 #[test]
 fn new_wraps_the_claim_and_the_reason() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     let claim = "The upload worker retries a failed part three times with a delay that doubles from one second, and it gives up on the whole upload when one part has failed four times in a row.";
     let reason = "Medium: read from the retry loop in the worker and from one log of a failed upload, where the fourth failure of part 7 ended the job. No test covers the limit.";
     repo.ok(&[
@@ -5378,7 +5444,7 @@ fn many_exempt_docs_are_a_warning() {
 
 #[test]
 fn a_document_cited_as_a_pdf_by_its_url_is_to_be_stored() {
-    let repo = store_with_r();
+    let repo = annexed_store_with_r();
     let document = |url: &str| {
         repo.ok(&[
             "stem",
@@ -5424,7 +5490,7 @@ fn a_document_cited_as_a_pdf_by_its_url_is_to_be_stored() {
 
 #[test]
 fn a_stem_cites_an_artifact_that_another_record_holds() {
-    let repo = store_with_r();
+    let repo = annexed_store_with_r();
     repo.ok(&[
         "new",
         "s",
@@ -5549,7 +5615,7 @@ fn check_the_claim(id: &str) -> String {
 #[test]
 fn a_quote_that_only_gained_a_link_is_said_to_differ_only_in_links() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.write(
         "docs/parts.md",
         "| Part | Role |\n| --- | --- |\n| U4 | 3.3 V regulator |\n",
@@ -5754,7 +5820,7 @@ fn init_says_when_a_hook_file_kept_git_annex_from_adding_its_own() {
 #[test]
 fn revise_changes_the_parts_of_a_record_that_are_given() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.record("batch-limit", "");
     let revised = repo.ok(&[
         "revise",
@@ -5831,7 +5897,7 @@ fn revise_changes_the_parts_of_a_record_that_are_given() {
 #[test]
 fn a_stem_is_removed_and_the_ones_after_it_move_up() {
     let repo = Repo::new();
-    repo.ok(&["init"]);
+    repo.store();
     repo.write("src/limits.py", "BATCH = 50\nWINDOW = 10\n");
     let batch = source_stem("src/limits.py", "BATCH = 50");
     let window = source_stem("src/limits.py", "WINDOW = 10");

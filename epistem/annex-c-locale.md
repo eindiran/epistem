@@ -2,7 +2,8 @@
 id = "annex-c-locale"
 topic = "git-annex and file names that are not ASCII under a non-UTF-8 locale"
 confidence = "high"
-assessed = "2026-11-14"
+assessed = "2026-12-07"
+judged = "aed5ed7ff2205a1c"
 recheck = "Pipe the `run` line of each `command` stem, run from the repository root, to `epistem stem refresh annex-c-locale <n>`. The first needs Docker, the second Linux with git-annex. The claim holds while the cases without `C.UTF-8` print no JSON line and `exit 0` for the accented name."
 
 [[stem]]
@@ -25,7 +26,7 @@ quote = '''
 #[cfg(target_os = "linux")]
 #[test]
 fn an_artifact_with_a_name_that_is_not_ascii_is_added_in_any_locale() {
-    let repo = store_with_r();
+    let repo = annexed_store_with_r();
     let source = repo.base().join("na\u{ef}ve.png");
     fs::write(&source, b"image bytes").unwrap();
     for locale in ["C", "POSIX", "en_US.UTF-8"] {
