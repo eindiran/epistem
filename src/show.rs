@@ -5,9 +5,10 @@ use std::io::Write;
 use jiff::civil::Date;
 
 use crate::error::Error;
+use crate::layout::STORE_DIR;
 use crate::provenance::Provenance;
 use crate::state::{self, Assessment, State};
-use crate::store::{RecordFile, STORE_DIR, Store};
+use crate::store::{RecordFile, Store};
 
 /// One line per record: id, state, confidence, topic.
 pub(crate) fn list_line(file: &RecordFile, assessment: &Assessment) -> String {

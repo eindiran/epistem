@@ -13,8 +13,8 @@ use std::path::{Component, Path};
 use jiff::civil::Date;
 
 use crate::date;
+use crate::layout::{ARTIFACTS_DIR, STORE_DIR};
 use crate::provenance::{FieldKind, Provenance, field_kind};
-use crate::store::{ARTIFACTS_DIR, STORE_DIR};
 
 pub(crate) const FENCE: &str = "+++";
 

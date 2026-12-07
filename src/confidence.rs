@@ -7,9 +7,10 @@ use std::path::Path;
 use crate::error::Error;
 use crate::finding::{Check, Finding};
 use crate::git;
+use crate::layout::STORE_DIR;
 use crate::record::{self, Stem};
 use crate::state;
-use crate::store::{RecordFile, STORE_DIR};
+use crate::store::RecordFile;
 
 /// The revision that a check compares the store with when the command names none.
 pub(crate) const DEFAULT_BASE: &str = "HEAD";

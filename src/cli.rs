@@ -16,8 +16,9 @@ use crate::date;
 use crate::error::Error;
 use crate::finding::{Check, Severity};
 use crate::hook;
-use crate::index::{self, Outcome};
+use crate::index;
 use crate::init;
+use crate::layout::{AGENTS_FILE, STORE_DIR};
 use crate::new::{self, Draft};
 use crate::provenance::Provenance;
 use crate::record::Confidence;
@@ -27,7 +28,7 @@ use crate::revise::{self, Revision};
 use crate::show::{self, Filter};
 use crate::state::State;
 use crate::stem::{self, Refresh};
-use crate::store::{self, AGENTS_FILE, STORE_DIR, Store};
+use crate::store::Store;
 
 /// A store of project knowledge written by and for coding agents.
 ///
@@ -352,7 +353,7 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
                 claim: claim.as_deref(),
                 reason: reason.as_deref(),
             };
-            new_record(&store, &record, *draft, out)?;
+            new::new(&store, &record, *draft, date::today()?, out)?;
         }
         Command::Stem { command } => return stem_command(&store, command, out),
         Command::Assess { id, confidence } => {
@@ -375,14 +376,7 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
             revise::revise(&store, &revision, date::today()?, out)?;
         }
         Command::Check(args) => return check(&store, args, out),
-        Command::Index => {
-            let _lock = store.lock()?;
-            let message = match index::write(&store)? {
-                Outcome::Written => format!("wrote the epistem block to {AGENTS_FILE}"),
-                Outcome::Unchanged => format!("the epistem block in {AGENTS_FILE} is up to date"),
-            };
-            writeln!(out, "{message}").map_err(Error::Output)?;
-        }
+        Command::Index => index::index(&store, out)?,
         Command::Show { id } => show::show(&store, id, date::today()?, out)?,
         Command::List { review: true, .. } => {
             review::review(&store, date::today()?, out)?;
@@ -412,42 +406,6 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// `skeleton` says that the record was written with fields left empty.
-fn new_record(
-    store: &Store,
-    draft: &Draft,
-    skeleton: bool,
-    out: &mut dyn Write,
-) -> Result<(), Error> {
-    // Held from the checks on the new record until the block lists it.
-    let _lock = store.lock()?;
-    // A record that the block cannot list would start with an error about the block.
-    store::require_writable(&store.agents_path())?;
-    let path = new::create(store, draft, skeleton, date::today()?)?;
-    writeln!(out, "created {path}").map_err(Error::Output)?;
-    // The record is listed at once, so that it does not start with an error about the
-    // block. Another record without a usable topic stops the block from being written,
-    // and `epistem check` reports that record.
-    let listed = match index::write(store) {
-        Ok(_) => format!("listed it in {AGENTS_FILE}"),
-        Err(err) => format!(
-            "{AGENTS_FILE} was not updated ({}): run `epistem index` once that is fixed",
-            err.chain()
-        ),
-    };
-    let id = draft.id;
-    let next = if skeleton {
-        format!(
-            "Fill in what `epistem check` reports as empty or missing. In the body, the claim\n\
-             comes first and the reason for the confidence after it.\n\
-             `epistem stem add {id} <provenance> name=value...` adds evidence."
-        )
-    } else {
-        format!("Add evidence with `epistem stem add {id} <provenance> name=value...`.")
-    };
-    writeln!(out, "{listed}\n{next}").map_err(Error::Output)
 }
 
 /// The exit code is 1 when a refresh found evidence that differs and recorded nothing.

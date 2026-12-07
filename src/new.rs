@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 
 use jiff::civil::Date;
 
@@ -13,6 +14,8 @@ use crate::content;
 use crate::date;
 use crate::edit;
 use crate::error::Error;
+use crate::index;
+use crate::layout::AGENTS_FILE;
 use crate::provenance::{DEFAULT_EXPIRY_DAYS, FieldKind, Provenance, field_kind};
 use crate::record::{self, Confidence, FENCE, is_slug};
 use crate::store::{self, RecordFile, Store, record_rel_path};
@@ -195,12 +198,7 @@ fn reads_back(text: &str, draft: &Draft) -> bool {
 /// root. Fails when the id is not a slug, the topic is unusable, or the record exists.
 /// Unless the record is a `skeleton`, it is also not created when the store would then
 /// fail `epistem check`. The error lists the findings.
-pub(crate) fn create(
-    store: &Store,
-    draft: &Draft,
-    skeleton: bool,
-    today: Date,
-) -> Result<String, Error> {
+fn create(store: &Store, draft: &Draft, skeleton: bool, today: Date) -> Result<String, Error> {
     if !is_slug(draft.id) {
         return Err(Error::Invalid(format!(
             "`{}` is not a valid record id: use lowercase letters and digits joined by single hyphens",
@@ -240,6 +238,44 @@ pub(crate) fn create(
         return Err(Error::Invalid(format!("{rel_path} already exists")));
     }
     Ok(rel_path)
+}
+
+/// `epistem new`: creates the record and lists it in the block. `skeleton` says that the
+/// record is written with fields left empty.
+pub(crate) fn new(
+    store: &Store,
+    draft: &Draft,
+    skeleton: bool,
+    today: Date,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    // Held from the checks on the new record until the block lists it.
+    let _lock = store.lock()?;
+    // A record that the block cannot list would start with an error about the block.
+    store::require_writable(&store.agents_path())?;
+    let path = create(store, draft, skeleton, today)?;
+    writeln!(out, "created {path}").map_err(Error::Output)?;
+    // The record is listed at once, so that it does not start with an error about the
+    // block. Another record without a usable topic stops the block from being written,
+    // and `epistem check` reports that record.
+    let listed = match index::write(store) {
+        Ok(_) => format!("listed it in {AGENTS_FILE}"),
+        Err(err) => format!(
+            "{AGENTS_FILE} was not updated ({}): run `epistem index` once that is fixed",
+            err.chain()
+        ),
+    };
+    let id = draft.id;
+    let next = if skeleton {
+        format!(
+            "Fill in what `epistem check` reports as empty or missing. In the body, the claim\n\
+             comes first and the reason for the confidence after it.\n\
+             `epistem stem add {id} <provenance> name=value...` adds evidence."
+        )
+    } else {
+        format!("Add evidence with `epistem stem add {id} <provenance> name=value...`.")
+    };
+    writeln!(out, "{listed}\n{next}").map_err(Error::Output)
 }
 
 #[cfg(test)]

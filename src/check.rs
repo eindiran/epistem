@@ -16,11 +16,12 @@ use crate::error::Error;
 use crate::finding::{Check, Finding};
 use crate::git;
 use crate::index;
+use crate::layout::{ARTIFACTS_DIR, STORE_DIR};
 use crate::pointers;
 use crate::provenance::Provenance;
 use crate::staged::Snapshot;
 use crate::state::Cited;
-use crate::store::{self, ARTIFACTS_DIR, RecordFile, STORE_DIR, Store, id_order};
+use crate::store::{self, RecordFile, Store, id_order};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Options<'a> {

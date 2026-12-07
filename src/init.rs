@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use crate::annex;
 use crate::error::Error;
 use crate::git;
-use crate::index::{self, Outcome};
-use crate::store::{AGENTS_FILE, STORE_DIR, Store};
+use crate::index;
+use crate::layout::STORE_DIR;
+use crate::store::Store;
 
 /// What git-annex's own pre-commit hook runs.
 const ANNEX_HOOK_COMMAND: &str = "git annex pre-commit .";
@@ -74,8 +75,5 @@ pub(crate) fn init(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
         }
         say("set annex.dotfiles for every clone")?;
     }
-    match index::write(store)? {
-        Outcome::Written => say(&format!("wrote the epistem block to {AGENTS_FILE}")),
-        Outcome::Unchanged => say(&format!("the epistem block in {AGENTS_FILE} is up to date")),
-    }
+    index::write_and_say(store, out)
 }

@@ -8,11 +8,12 @@ use jiff::civil::Date;
 
 use crate::error::Error;
 use crate::git;
+use crate::layout::{AGENTS_FILE, STORE_DIR};
 use crate::provenance::Provenance;
 use crate::record::Confidence;
 use crate::record::Stem;
 use crate::state::{self, State};
-use crate::store::{AGENTS_FILE, RecordFile, STORE_DIR, Store, record_rel_path};
+use crate::store::{RecordFile, Store, record_rel_path};
 
 /// The last line of a review that lists anything.
 const CLOSING: &str = "Each line is a reason to read the record again, not a verdict. Delete or merge a record only after reading it.";

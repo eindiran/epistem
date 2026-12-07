@@ -21,6 +21,7 @@ mod git;
 mod hook;
 mod index;
 mod init;
+mod layout;
 mod new;
 mod pointers;
 mod provenance;

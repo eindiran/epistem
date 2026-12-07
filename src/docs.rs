@@ -16,7 +16,7 @@ use crate::error::Error;
 use crate::finding::{Check, Finding};
 use crate::git;
 use crate::index::Fences;
-use crate::store::{AGENTS_FILE, STORE_DIR};
+use crate::layout::{AGENTS_FILE, STORE_DIR};
 
 // Check names.
 /// The name of the check, for the messages that spell it.

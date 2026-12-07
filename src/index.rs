@@ -5,16 +5,14 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 
 use crate::config;
 use crate::edit;
 use crate::error::Error;
 use crate::finding::{Check, Finding};
-use crate::store::{
-    AGENTS_FILE, RecordFile, STORE_DIR, Store, link_target, record_id, record_rel_path,
-    replace_file,
-};
+use crate::layout::{AGENTS_FILE, STORE_DIR};
+use crate::store::{RecordFile, Store, link_target, record_id, record_rel_path, replace_file};
 
 pub(crate) const BEGIN: &str = "<!-- epistem:begin -->";
 pub(crate) const END: &str = "<!-- epistem:end -->";
@@ -229,6 +227,21 @@ pub(crate) fn write(store: &Store) -> Result<Outcome, Error> {
     let after = replace(&before, &block).map_err(Error::Invalid)?;
     replace_file(&store.agents_path(), &after)?;
     Ok(Outcome::Written)
+}
+
+/// [`write`], then a line on `out` that says whether the file changed.
+pub(crate) fn write_and_say(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
+    let message = match write(store)? {
+        Outcome::Written => format!("wrote the epistem block to {AGENTS_FILE}"),
+        Outcome::Unchanged => format!("the epistem block in {AGENTS_FILE} is up to date"),
+    };
+    writeln!(out, "{message}").map_err(Error::Output)
+}
+
+/// `epistem index`.
+pub(crate) fn index(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
+    let _lock = store.lock()?;
+    write_and_say(store, out)
 }
 
 /// The block that `epistem index` would write, when it has more lines than `max`. A

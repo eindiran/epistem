@@ -17,10 +17,11 @@ use crate::edit::{self, Change};
 use crate::error::Error;
 use crate::finding::{Check, Finding};
 use crate::git;
+use crate::layout::{ARTIFACTS_DIR, STORE_DIR};
 use crate::record::is_slug;
 use crate::state::sha256_hex;
 use crate::stem;
-use crate::store::{ARTIFACTS_DIR, RecordFile, STORE_DIR, Store, record_rel_path};
+use crate::store::{RecordFile, Store, record_rel_path};
 
 fn invalid(message: String) -> Error {
     Error::Invalid(message)
