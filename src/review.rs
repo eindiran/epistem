@@ -8,8 +8,7 @@ use jiff::civil::Date;
 
 use crate::content;
 use crate::error::Error;
-use crate::git;
-use crate::layout::{AGENTS_FILE, STORE_DIR};
+use crate::pointers;
 use crate::provenance::Provenance;
 use crate::record::Confidence;
 use crate::record::Stem;
@@ -19,47 +18,22 @@ use crate::store::{RecordFile, Store, record_rel_path};
 /// The last line of a review that lists anything.
 const CLOSING: &str = "Each line is a reason to read the record again, not a verdict. Delete or merge a record only after reading it.";
 
-/// The record ids that something names as `epistem/<id>.md`: a tracked file outside the
-/// store other than `AGENTS.md`, whose index names every record, or another record's
-/// text. Each id maps to the records that name it.
+/// The record ids that something names: a tracked file outside the store other than
+/// `AGENTS.md`, whose index names every record, or another record, in a `record` stem or
+/// in its text. Each id maps to the records that name it. What counts as naming a record
+/// is what `dangling-pointer` takes for a pointer.
 fn pointers(
     store: &Store,
     files: &[RecordFile],
 ) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
     let mut named: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let pattern = format!("{STORE_DIR}/[a-z0-9-]+\\.md");
-    let store_spec = format!(":(exclude,top){STORE_DIR}/");
-    let agents_spec = format!(":(exclude,top){AGENTS_FILE}");
-    let args = [
-        "--no-line-number",
-        "-h",
-        "-o",
-        "-E",
-        &pattern,
-        "--",
-        ".",
-        &store_spec,
-        &agents_spec,
-    ];
-    for found in git::grep(store.root(), &args)?.lines() {
-        if let Some(id) = id_in(found) {
-            named
-                .entry(id.to_owned())
-                .or_default()
-                .insert(String::new());
-        }
+    // No path is left out: one that the check does not search can name a record too.
+    for pointer in pointers::scan(store.root(), false, &[])? {
+        named.entry(pointer.id).or_default().insert(String::new());
     }
     for file in files {
         let mut cited: BTreeSet<&str> = file.stems().iter().filter_map(state::premise).collect();
-        let mut rest = file.text.as_str();
-        while let Some(start) = rest.find(&format!("{STORE_DIR}/")) {
-            rest = &rest[start..];
-            let end = rest.find(".md").map_or(rest.len(), |end| end + 3);
-            if let Some(id) = id_in(&rest[..end]) {
-                cited.insert(id);
-            }
-            rest = &rest[STORE_DIR.len() + 1..];
-        }
+        cited.extend(file.text.lines().flat_map(pointers::pointed));
         for id in cited.into_iter().filter(|id| *id != file.file_id) {
             named
                 .entry(id.to_owned())
@@ -68,15 +42,6 @@ fn pointers(
         }
     }
     Ok(named)
-}
-
-/// The id in a text of the form `epistem/<id>.md`.
-fn id_in(text: &str) -> Option<&str> {
-    let id = text
-        .strip_prefix(STORE_DIR)?
-        .strip_prefix('/')?
-        .strip_suffix(".md")?;
-    crate::record::is_slug(id).then_some(id)
 }
 
 /// The stems of a record as evidence, without their dates, so that two records holding
@@ -180,17 +145,4 @@ pub(crate) fn review(store: &Store, today: Date, out: &mut dyn Write) -> Result<
         }
     }
     writeln!(out, "{CLOSING}").map_err(Error::Output)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_id_is_read_from_a_pointer() {
-        assert_eq!(id_in("epistem/batch-limit.md"), Some("batch-limit"));
-        assert_eq!(id_in("epistem/Not_A_Slug.md"), None);
-        assert_eq!(id_in("epistem/.artifacts/x.md"), None);
-        assert_eq!(id_in("docs/batch-limit.md"), None);
-    }
 }
