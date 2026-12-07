@@ -622,4 +622,79 @@ mod tests {
         // The caller's check decides.
         assert!(apply(RECORD, "r", &add_key, |_| false).is_err());
     }
+
+    /// Every text of up to `length` characters of `alphabet`.
+    fn texts(alphabet: &[char], length: usize) -> Vec<String> {
+        let mut all = vec![String::new()];
+        let mut longest = all.clone();
+        for _ in 0..length {
+            longest = longest
+                .iter()
+                .flat_map(|text| {
+                    alphabet
+                        .iter()
+                        .map(move |character| format!("{text}{character}"))
+                })
+                .collect();
+            all.extend(longest.iter().cloned());
+        }
+        all
+    }
+
+    #[test]
+    fn every_short_text_reads_back_in_both_forms() {
+        // What a string can be written wrong with: both quotes, the escape character,
+        // both line ends, a tab, another control character, and the fence.
+        let hard = ['a', '"', '\'', '\\', '\n', '\r', '\t', '\u{7}', '+'];
+        for text in texts(&hard, 4) {
+            for one_line in [false, true] {
+                let source = render(&text, one_line);
+                assert_eq!(read_back(&source), text, "{source:?}");
+                assert!(!(one_line && source.contains('\n')), "{source:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_short_text_goes_into_a_record_and_leaves_the_rest_as_it_was() {
+        fn stems(front: &str) -> Vec<toml::Table> {
+            let table: toml::Table = front.parse().unwrap();
+            table["stem"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|stem| stem.as_table().unwrap().clone())
+                .collect()
+        }
+        let hard = ['"', '\'', '\\', '\n', '\r', '+'];
+        for record in [RECORD.to_owned(), RECORD.replace('\n', "\r\n")] {
+            let windows = line_ending(&record) == "\r\n";
+            let kept_line_ends =
+                |edited: &str| !windows || !edited.replace("\r\n", "").contains('\n');
+            // The closing fence and the body.
+            let rest = &record[front_matter(&record).unwrap().0.end..];
+            for value in texts(&hard, 4) {
+                let fields = [
+                    ("provenance".to_owned(), text("command")),
+                    ("output".to_owned(), text(&value)),
+                ];
+                let appended = append_stem(&record, &fields).unwrap();
+                let (range, front) = front_matter(&appended).unwrap();
+                let read = stems(front);
+                assert_eq!(read.len(), 3, "{value:?}");
+                assert_eq!(read[2]["output"].as_str(), Some(&*value), "{value:?}");
+                assert_eq!(&appended[range.end..], rest, "{value:?}");
+                assert!(kept_line_ends(&appended), "{value:?}");
+
+                let replaced = set(&record, Table::Stem(1), "run", &text(&value), None).unwrap();
+                let (range, front) = front_matter(&replaced).unwrap();
+                let read = stems(front);
+                assert_eq!(read[0]["run"].as_str(), Some(&*value), "{value:?}");
+                assert_eq!(read[0]["expires"].as_str(), Some("2026-12-01"));
+                assert_eq!(read[1]["id"].as_str(), Some("other"), "{value:?}");
+                assert_eq!(&replaced[range.end..], rest, "{value:?}");
+                assert!(kept_line_ends(&replaced), "{value:?}");
+            }
+        }
+    }
 }

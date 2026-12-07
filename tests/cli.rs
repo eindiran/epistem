@@ -6086,3 +6086,306 @@ fn a_pointer_to_a_record_that_does_not_exist_is_a_warning() {
         "0 errors, 0 warnings\n"
     );
 }
+
+/// Runs `epistem stem add r` with each list of arguments and expects the message beside
+/// it, with nothing added to the record.
+#[track_caller]
+fn assert_stem_add_refuses(repo: &Repo, cases: &[(Vec<&str>, String)]) {
+    let before = repo.read("epistem/r.md");
+    for (arguments, expected) in cases {
+        let run = repo.epistem_fed(
+            &repo.root,
+            &[&["stem", "add", "r"], arguments.as_slice()].concat(),
+            "",
+        );
+        assert_eq!(
+            (run.code, run.stderr.as_str(), run.stdout.as_str()),
+            (2, expected.as_str(), ""),
+            "{arguments:?}"
+        );
+    }
+    assert_eq!(repo.read("epistem/r.md"), before);
+}
+
+#[test]
+fn stem_add_says_which_argument_it_cannot_use() {
+    let repo = store_with_r();
+    repo.write("notes.txt", "one\ntwo\n");
+    let refused = |message: &str| format!("epistem: {message}\n");
+    let cases = vec![
+        (
+            vec!["command", "run"],
+            refused("`run` is not a field: write it as name=value"),
+        ),
+        (
+            vec!["command", "=x"],
+            refused("`=x` has no field name: write it as name=value"),
+        ),
+        (
+            vec!["command", "provenance=source", "run=x", "output=o"],
+            refused("`provenance` is not a field: it is the argument before the fields"),
+        ),
+        (
+            vec!["command", "run=a", "run=b", "output=o"],
+            refused("`run` is given twice"),
+        ),
+        (
+            vec!["source", "path=notes.txt", "lines=1", "lines=2"],
+            refused("`lines` is given twice"),
+        ),
+        (
+            vec!["command", "run=x", "output=o", "lines=3"],
+            refused("`lines=` quotes a file and is for a `source` stem"),
+        ),
+        (
+            vec!["command", "run=x", "output=o", "sha256=auto"],
+            refused("`sha256=auto` needs `path=<file>`"),
+        ),
+        (
+            vec!["source", "lines=1"],
+            refused(
+                "`lines=` needs `path=<file>`, or `rev=<commit>` to quote the commit's message",
+            ),
+        ),
+        (
+            vec!["source", "path=notes.txt", "lines=x"],
+            refused("`lines=x` is not a line number or a range such as 12 or 12-18"),
+        ),
+        (
+            vec!["source", "path=notes.txt", "lines=9"],
+            refused("`notes.txt` has 2 lines, fewer than 9"),
+        ),
+        (
+            vec!["source", "path=notes.txt", "lines=1", "quote=one"],
+            refused("`lines=` and `quote=` both give the quote: use one"),
+        ),
+    ];
+    assert_stem_add_refuses(&repo, &cases);
+}
+
+#[test]
+fn stem_add_reports_a_stem_that_the_check_would_reject_in_the_words_of_the_check() {
+    let repo = store_with_r();
+    repo.write("notes.txt", "one\ntwo\n");
+    let not_added = |findings: &[&str]| {
+        let lines: Vec<String> = findings
+            .iter()
+            .map(|finding| format!("epistem/r.md: error: stem 1 {finding}\n"))
+            .collect();
+        format!(
+            "epistem: the stem was not added to epistem/r.md:\n{}",
+            lines.concat()
+        )
+    };
+    let samples = |value: &'static str| {
+        vec![
+            "measurement",
+            "instrument=i",
+            "method=m",
+            "value=v",
+            "uncertainty=u",
+            "by=b",
+            value,
+        ]
+    };
+    let not_a_count =
+        not_added(&["(measurement): `samples` must be an integer of at least 1 [stem-field]"]);
+    let cases = vec![
+        (
+            vec!["command", "nonsense=x", "run=x", "output=o"],
+            not_added(&["(command): unknown field `nonsense` [stem-field]"]),
+        ),
+        // A field name is spelled in lowercase.
+        (
+            vec!["command", "Run=x", "output=o"],
+            not_added(&[
+                "(command): unknown field `Run` [stem-field]",
+                "(command): missing required field `run` [stem-field]",
+            ]),
+        ),
+        (
+            vec!["command", "run=", "output=o"],
+            not_added(&["(command): `run` is empty [stem-field]"]),
+        ),
+        (
+            vec!["command", "run=x", "output="],
+            not_added(&["(command): `output` is empty [stem-field]"]),
+        ),
+        (
+            vec!["command", "run=x", "output=o", "observed=tomorrow"],
+            not_added(&["(command): `observed` must be a date in YYYY-MM-DD form [stem-field]"]),
+        ),
+        (
+            vec!["command", "run=x", "output=o", "expires=2026-11-01"],
+            not_added(&[
+                "(command): `expires` (2026-11-01) is before `observed` (2026-11-14) [stem-field]",
+            ]),
+        ),
+        (samples("samples=three"), not_a_count.clone()),
+        (samples("samples=1.5"), not_a_count.clone()),
+        (samples("samples=-1"), not_a_count.clone()),
+        (samples("samples=0"), not_a_count),
+        (
+            vec!["record", "id=nope"],
+            not_added(&["(record): record `nope` does not exist [premise-missing]"]),
+        ),
+        (
+            vec!["record", "id="],
+            not_added(&["(record): `id` is empty [stem-field]"]),
+        ),
+        (
+            vec!["post", "url=u", "quote=q", "extra="],
+            not_added(&["(post): unknown field `extra` [stem-field]"]),
+        ),
+        (
+            vec!["source", "path=notes.txt"],
+            not_added(&[
+                "(source): missing `quote`, or `sha256` for a file that cannot be quoted, or `absent` for a text the file does not have [stem-field]",
+            ]),
+        ),
+        (
+            vec!["source", "path=notes.txt", "quote=three"],
+            not_added(&["(source): the quote is not in `notes.txt` [source-drift]"]),
+        ),
+        (
+            vec!["document", "title=t", "revision=1", "locator=l"],
+            not_added(&[
+                "(document): missing `quote`, or `reading` for what was read from a figure [stem-field]",
+            ]),
+        ),
+    ];
+    assert_stem_add_refuses(&repo, &cases);
+}
+
+#[test]
+fn records_created_at_the_same_time_are_all_listed_in_the_block() {
+    let repo = store_with_r();
+    let create = |id: String, topic: String| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_epistem"));
+        command
+            .current_dir(&repo.root)
+            .args(["new", &id, "--topic", &topic])
+            .args(["--confidence", "low", "--recheck", "c", "--claim", "C."])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        repo.isolate(&mut command);
+        command.spawn().unwrap()
+    };
+    let children: Vec<_> = (0..8)
+        .map(|number| create(format!("n{number}"), format!("topic {number}")))
+        .collect();
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let block = repo.read("AGENTS.md");
+    for number in 0..8 {
+        let line = format!("- `epistem/n{number}.md`: topic {number}\n");
+        assert!(block.contains(&line), "{block}");
+    }
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    // Of two commands that create the same record, one does and the other says so.
+    let same: Vec<_> = ["first", "second"]
+        .map(|topic| create("same".to_owned(), topic.to_owned()))
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap())
+        .collect();
+    let refused: Vec<_> = same
+        .iter()
+        .filter(|output| !output.status.success())
+        .collect();
+    assert_eq!(refused.len(), 1, "{same:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&refused[0].stderr),
+        "epistem: epistem/same.md already exists\n"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn a_write_that_is_cut_off_leaves_the_files_as_they_were() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let repo = store_with_r();
+    let files = || (repo.read("epistem/r.md"), repo.read("AGENTS.md"));
+    let before = files();
+    let writes: [&[&str]; 4] = [
+        &["stem", "add", "r", "command", "run=x", "output=o"],
+        &["assess", "r"],
+        &["revise", "r", "--topic", "another topic"],
+        &[
+            "new",
+            "other",
+            "--topic",
+            "t",
+            "--confidence",
+            "low",
+            "--recheck",
+            "c",
+            "--claim",
+            "C.",
+        ],
+    ];
+    for write in writes {
+        // With a file size limit of 0 blocks, the first write to a file ends the
+        // process, as a full disk or a kill would at that point.
+        let mut command = Command::new("sh");
+        command
+            .current_dir(&repo.root)
+            .args(["-c", "ulimit -f 0 && exec \"$@\"", "sh"])
+            .arg(env!("CARGO_BIN_EXE_epistem"))
+            .args(write)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        repo.isolate(&mut command);
+        let status = command.status().unwrap();
+        // SIGXFSZ is signal 25. Where it is ignored, the write fails and epistem says so.
+        assert!(
+            status.signal() == Some(25) || status.code() == Some(2),
+            "{write:?}: {status:?}"
+        );
+        assert_eq!(files(), before, "{write:?}");
+    }
+    assert!(!repo.root.join("epistem/other.md").exists());
+
+    // A stopped command leaves its temporary file, which the check points out.
+    let run = repo.ok(&["check"]);
+    assert!(
+        run.checks().iter().all(|check| *check == "temporary-file"),
+        "{run:?}"
+    );
+    // The lock went with the process, and the next write goes through.
+    repo.ok(&["stem", "add", "r", "command", "run=x", "output=o"]);
+}
+
+#[test]
+fn a_command_says_that_git_cannot_be_run() {
+    let mut repo = store_with_r();
+    let empty = repo.base().join("no-programs");
+    fs::create_dir(&empty).unwrap();
+    repo.path = Some(empty.to_str().unwrap().to_owned());
+    let commands: [&[&str]; 3] = [
+        &["check"],
+        &["list"],
+        &["stem", "add", "r", "command", "run=x", "output=o"],
+    ];
+    for command in commands {
+        let run = repo.epistem(command);
+        assert_eq!(
+            (run.code, run.stderr.as_str(), run.stdout.as_str()),
+            (
+                2,
+                "epistem: cannot run `git`: No such file or directory (os error 2)\n",
+                ""
+            ),
+            "{command:?}"
+        );
+    }
+}

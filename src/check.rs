@@ -1737,4 +1737,35 @@ mod tests {
         assert!(!stems_differ(&recorded, &rechecked));
         assert!(stems_differ(&recorded, &changed));
     }
+
+    #[test]
+    fn the_docs_list_the_checks_that_the_code_names() {
+        // A check name is a string constant that its module shares with the crate.
+        let sources = [
+            include_str!("check.rs"),
+            include_str!("docs.rs"),
+            include_str!("pointers.rs"),
+        ];
+        let mut named: Vec<&str> = sources
+            .iter()
+            .flat_map(|source| source.lines())
+            .filter_map(|line| {
+                let (_, value) = line
+                    .strip_prefix("pub(crate) const ")?
+                    .split_once(": &str = \"")?;
+                value.strip_suffix("\";")
+            })
+            .collect();
+        let mut listed: Vec<&str> = include_str!("../documentation/checks.md")
+            .lines()
+            .skip_while(|line| *line != "| Name | Reports | Result |")
+            .skip(2)
+            .take_while(|line| line.starts_with('|'))
+            .filter_map(|row| Some(row.strip_prefix("| `")?.split_once('`')?.0))
+            .collect();
+        named.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(listed, named);
+        assert!(named.contains(&SOURCE_DRIFT), "{named:?}");
+    }
 }

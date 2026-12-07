@@ -165,16 +165,7 @@ pub(crate) fn replace_file(path: &Path, text: &str) -> Result<(), Error> {
         })?;
     }
     let dir = target.parent().unwrap_or(Path::new("."));
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(TEMPORARY_PREFIX).suffix(TEMPORARY_SUFFIX);
-    // A temporary file is private to its owner. A file that is new gets the
-    // permissions that any new file gets, which the process's mask then narrows.
-    #[cfg(unix)]
-    if metadata.is_none() {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-    }
-    let mut temporary = builder.tempfile_in(dir).map_err(write_error)?;
+    let mut temporary = temporary_in(dir, metadata.is_none()).map_err(write_error)?;
     temporary.write_all(text.as_bytes()).map_err(write_error)?;
     if let Some(metadata) = metadata {
         fs::set_permissions(temporary.path(), metadata.permissions()).map_err(write_error)?;
@@ -183,6 +174,38 @@ pub(crate) fn replace_file(path: &Path, text: &str) -> Result<(), Error> {
         .persist(&target)
         .map_err(|err| write_error(err.error))?;
     Ok(())
+}
+
+/// A temporary file in `dir`, to be renamed to a file there. One that becomes a `new`
+/// file gets the permissions that any new file gets, which the process's mask then
+/// narrows. Otherwise it is private to its owner.
+fn temporary_in(dir: &Path, new: bool) -> io::Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(TEMPORARY_PREFIX).suffix(TEMPORARY_SUFFIX);
+    #[cfg(unix)]
+    if new {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    builder.tempfile_in(dir)
+}
+
+/// Writes `text` as a new file at `path` and returns whether it did: a file that is
+/// already there is left as it is. As with [`replace_file`], the file is there whole or
+/// not at all, so a write that fails halfway leaves no empty or partial file.
+pub(crate) fn create_file(path: &Path, text: &str) -> Result<bool, Error> {
+    let write_error = |source| Error::Write {
+        path: path.to_path_buf(),
+        source,
+    };
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut temporary = temporary_in(dir, true).map_err(write_error)?;
+    temporary.write_all(text.as_bytes()).map_err(write_error)?;
+    match temporary.persist_noclobber(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(write_error(err.error)),
+    }
 }
 
 impl Store {
@@ -535,6 +558,43 @@ mod tests {
                 "through\n"
             );
         }
+    }
+
+    #[test]
+    fn a_file_is_created_whole_and_only_where_there_is_none() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("new.md");
+        assert!(create_file(&path, "content\n").unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "content\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let plain = temp.path().join("plain.md");
+            fs::write(&plain, "content\n").unwrap();
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode(&path), mode(&plain));
+            fs::remove_file(plain).unwrap();
+        }
+
+        // A file that is there is not written over, and neither is a link to nothing.
+        assert!(!create_file(&path, "other\n").unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "content\n");
+        #[cfg(unix)]
+        {
+            let link = temp.path().join("link.md");
+            std::os::unix::fs::symlink("target.md", &link).unwrap();
+            assert!(!create_file(&link, "through\n").unwrap());
+            assert!(!temp.path().join("target.md").exists());
+            fs::remove_file(link).unwrap();
+        }
+        // Nothing is left of the temporary files.
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+
+        let missing = temp.path().join("no-directory/new.md");
+        assert!(matches!(
+            create_file(&missing, "content\n"),
+            Err(Error::Write { path, .. }) if path == missing
+        ));
     }
 
     #[test]

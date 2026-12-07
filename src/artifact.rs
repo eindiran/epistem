@@ -332,3 +332,136 @@ pub(crate) fn get(store: &Store, path: &Path, out: &mut dyn Write) -> Result<(),
     }
     writeln!(out, "{}", full.display()).map_err(Error::Output)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BYTES: &[u8] = b"capture bytes";
+    // `printf 'capture bytes' | shasum -a 256`
+    const DIGEST: &str = "e8873af2f1f29756578867d0f90bd3dc73e653f39f7cda5603d3c012d11b4ecb";
+
+    fn store() -> Store {
+        Store::at(PathBuf::from("/repo"))
+    }
+
+    fn refusal(source: &str, record: Option<&str>) -> String {
+        let source = Path::new(source);
+        place(&store(), source, source, record)
+            .err()
+            .expect("the file has no place")
+            .to_string()
+    }
+
+    #[test]
+    fn a_key_names_content_by_its_size_and_digest() {
+        let names_it = [
+            format!("SHA256E-s13--{DIGEST}.bin"),
+            format!("SHA256E-s13--{DIGEST}"),
+            // git-annex keeps more than one extension of a file name.
+            format!("SHA256E-s13--{DIGEST}.tar.gz"),
+        ];
+        for key in &names_it {
+            assert!(key_names(key, BYTES), "{key}");
+        }
+        assert!(!key_names(&names_it[0], b"capture bytez"));
+        let does_not = [
+            format!("SHA256E-s14--{DIGEST}.bin"),
+            format!("SHA256E-s13--{}.bin", DIGEST.replace('e', "f")),
+            // A backend that `artifact add` does not use, and text that is no key.
+            format!("SHA256-s13--{DIGEST}"),
+            format!("MD5E-s13--{DIGEST}.bin"),
+            format!("SHA256E-s13-{DIGEST}.bin"),
+            format!("SHA256E-s--{DIGEST}.bin"),
+            format!("s13--{DIGEST}"),
+            String::new(),
+        ];
+        for key in &does_not {
+            assert!(!key_names(key, BYTES), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_file_from_outside_the_store_goes_under_the_record_it_is_added_for() {
+        let source = Path::new("/elsewhere/capture.bin");
+        let place = place(&store(), source, source, Some("sleep-current")).unwrap();
+        assert_eq!(place.record_id, "sleep-current");
+        assert_eq!(place.artifact, ".artifacts/sleep-current/capture.bin");
+        assert_eq!(
+            place.rel_path,
+            "epistem/.artifacts/sleep-current/capture.bin"
+        );
+        assert_eq!(
+            place.destination,
+            Path::new("/repo/epistem/.artifacts/sleep-current/capture.bin")
+        );
+        assert!(place.copied);
+
+        assert_eq!(
+            refusal("/elsewhere/capture.bin", None),
+            "--record <id> is required for a file outside the store"
+        );
+        assert_eq!(
+            refusal("/elsewhere/capture.bin", Some("Sleep Current")),
+            "`Sleep Current` is not a valid record id"
+        );
+        // A file of the store that is not an artifact is outside the artifact directory.
+        assert_eq!(
+            refusal("/repo/epistem/sleep-current.md", None),
+            "--record <id> is required for a file outside the store"
+        );
+    }
+
+    #[test]
+    fn a_file_in_the_artifact_directory_stays_under_the_record_its_directory_names() {
+        let source = Path::new("/repo/epistem/.artifacts/sleep-current/capture.bin");
+        // The record that the artifact is added for can be another one.
+        for record in [None, Some("other")] {
+            let place = place(&store(), source, source, record).unwrap();
+            assert_eq!(place.record_id, "sleep-current");
+            assert_eq!(place.artifact, ".artifacts/sleep-current/capture.bin");
+            assert_eq!(place.destination, source);
+            assert!(!place.copied);
+        }
+        for misplaced in [
+            "/repo/epistem/.artifacts/capture.bin",
+            "/repo/epistem/.artifacts/sleep-current/raw/capture.bin",
+        ] {
+            assert_eq!(
+                refusal(misplaced, Some("sleep-current")),
+                format!("{misplaced} is not at epistem/.artifacts/<record-id>/<file>")
+            );
+        }
+        assert_eq!(
+            refusal("/repo/epistem/.artifacts/Sleep/capture.bin", None),
+            "`Sleep` is not a valid record id"
+        );
+    }
+
+    #[test]
+    fn an_artifact_is_found_as_a_stem_cites_it_and_from_the_repository_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store = Store::at(root.clone());
+        let dir = root.join("epistem/.artifacts/found-by-locate");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("capture.bin"), BYTES).unwrap();
+        // An annexed file whose content is absent is a link that leads nowhere. It is
+        // found all the same, since `artifact get` is how the content gets there.
+        std::os::unix::fs::symlink("../../../.git/annex/objects/absent", dir.join("absent.bin"))
+            .unwrap();
+
+        for name in ["capture.bin", "absent.bin"] {
+            let found = dir.join(name);
+            let cited = format!(".artifacts/found-by-locate/{name}");
+            assert_eq!(locate(&store, Path::new(&cited)).unwrap(), found);
+            let from_root = format!("epistem/{cited}");
+            assert_eq!(locate(&store, Path::new(&from_root)).unwrap(), found);
+        }
+        let missing = locate(&store, Path::new(".artifacts/found-by-locate/other.bin"));
+        assert_eq!(
+            missing.unwrap_err().to_string(),
+            "no artifact at .artifacts/found-by-locate/other.bin"
+        );
+    }
+}
