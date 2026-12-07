@@ -2,6 +2,8 @@
 id = "epistemizer-confidence-levels"
 topic = "how the epistemizer skill sets confidence from the kind of evidence"
 confidence = "low"
+assessed = "2026-12-07"
+judged = "39bb6a6facc1dcb9"
 recheck = "Convert a repository with the skill and read the confidence of each record against its stems: epistem list --review, then epistem list --state hypothesis."
 
 [[stem]]
@@ -26,7 +28,7 @@ provenance = "source"
 path = "src/state.rs"
 quote = '''
     if stems.is_empty() {
-        let reason = "no stems: a hypothesis that has not been checked".to_owned();
+        let reason = Reason::new("no stems: a hypothesis that has not been checked".to_owned());
 '''
 
 [[stem]]

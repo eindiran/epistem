@@ -12,9 +12,6 @@ use crate::record::{self, Stem};
 use crate::state;
 use crate::store::RecordFile;
 
-/// The revision that a check compares the store with when the command names none.
-pub(crate) const DEFAULT_BASE: &str = "HEAD";
-
 /// Whether two lists of stems hold different evidence. See [`state::evidence`].
 fn stems_differ(before: &[Stem], after: &[Stem]) -> bool {
     state::evidence(before) != state::evidence(after)
@@ -27,25 +24,19 @@ fn stems_differ(before: &[Stem], after: &[Stem]) -> bool {
 /// which stems were judged, since a record can be judged and changed again within one
 /// day (`epistem/judged-is-binding.md`). A record without `judged` is compared with
 /// `base`: its stems differ while `confidence` and `assessed` are the same. Adding
-/// `assessed` to a record that had none is a change.
+/// `assessed` to a record that had none is a change. `base` is a commit, or `None` in a
+/// repository that has none, where there is nothing to compare with.
 pub(crate) fn check(
     root: &Path,
     files: &[RecordFile],
     base: Option<&str>,
     staged: bool,
 ) -> Result<Vec<Finding>, Error> {
-    let rev = base.unwrap_or(DEFAULT_BASE);
-    let has_base = git::is_commit(root, rev)?;
-    if !has_base && base.is_some() {
-        return Err(Error::Invalid(format!("`{rev}` does not name a commit")));
-    }
-    // A repository with no commits has nothing to compare against.
-    let changed: BTreeSet<String> = if has_base {
-        git::changed_since(root, rev, STORE_DIR, staged)?
+    let changed: BTreeSet<String> = match base {
+        Some(rev) => git::changed_since(root, rev, STORE_DIR, staged)?
             .into_iter()
-            .collect()
-    } else {
-        BTreeSet::new()
+            .collect(),
+        None => BTreeSet::new(),
     };
     let mut findings = Vec::new();
     for file in files {
@@ -70,9 +61,9 @@ pub(crate) fn check(
             }
             continue;
         }
-        if !changed.contains(&path) {
+        let Some(rev) = base.filter(|_| changed.contains(&path)) else {
             continue;
-        }
+        };
         let Some(before_text) = git::file_at(root, rev, &path)? else {
             continue;
         };
@@ -163,7 +154,7 @@ mod tests {
     /// The checks of the findings of the confidence check against `HEAD`.
     fn unjudged(store: &Store) -> Vec<Check> {
         let files = store.load().unwrap();
-        check(store.root(), &files, None, false)
+        check(store.root(), &files, Some("HEAD"), false)
             .unwrap()
             .iter()
             .map(|finding| finding.check)

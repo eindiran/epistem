@@ -18,7 +18,8 @@ use crate::provenance::{FieldKind, Provenance, field_kind};
 
 pub(crate) const FENCE: &str = "+++";
 
-const RECORD_FIELDS: [&str; 7] = [
+/// The fields of a record's front matter, in the order of the format.
+pub(crate) const RECORD_FIELDS: [&str; 7] = [
     "id",
     "topic",
     "confidence",
@@ -41,8 +42,6 @@ pub(crate) enum Confidence {
 }
 
 impl Confidence {
-    const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
-
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Low => "low",
@@ -52,8 +51,10 @@ impl Confidence {
     }
 
     fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
+        // The variants that clap derives, which leaves none out.
+        <Self as clap::ValueEnum>::value_variants()
+            .iter()
+            .copied()
             .find(|confidence| confidence.name() == name)
     }
 }
@@ -87,6 +88,12 @@ impl Stem {
             Some(Value::Text(text)) => Some(text),
             _ => None,
         }
+    }
+
+    /// The date in `field`, such as `observed` or `expires`, or `None` when it is absent
+    /// or not a date.
+    pub(crate) fn date(&self, field: &str) -> Option<Date> {
+        self.text(field).and_then(date::parse)
     }
 
     /// How messages name the stem at 0-based `index`, such as `stem 2 (source)`.
@@ -372,7 +379,7 @@ fn parse_stem(number: usize, table: &toml::Table, issues: &mut Vec<Issue>) -> St
         Some(toml::Value::String(name)) => {
             let provenance = Provenance::from_name(name);
             if provenance.is_none() {
-                let known: Vec<_> = Provenance::ALL.iter().map(|known| known.name()).collect();
+                let known: Vec<_> = Provenance::all().iter().map(|known| known.name()).collect();
                 stem_issue(format!(
                     "stem {number}: unknown provenance `{name}`, expected one of {}",
                     known.join(", ")
@@ -447,7 +454,7 @@ fn parse_stem(number: usize, table: &toml::Table, issues: &mut Vec<Issue>) -> St
 /// cites a commit's message, which has no digest.
 fn source_evidence(label: &str, present: &BTreeSet<&str>, issue: &mut impl FnMut(String)) {
     let has = |name: &str| present.contains(name);
-    if !has("quote") && !has("sha256") && !has("absent") {
+    if !Provenance::Source.evidence().any(has) {
         issue(format!(
             "{label}: missing `quote`, or `sha256` for a file that cannot be quoted, or `absent` for a text the file does not have"
         ));
@@ -678,6 +685,19 @@ Confidence is medium: one board and one run.
     }
 
     #[test]
+    fn a_stem_gives_its_dates() {
+        // A date written bare, as TOML allows, reads the same as one in quotes.
+        let stem = "[[stem]]\nprovenance = \"command\"\nrun = \"x\"\noutput = \"o\"\nobserved = \"2026-11-01\"\nexpires = 2026-12-01\n";
+        let parsed = parse(&record_with_stems(stem), "r").unwrap();
+        assert_eq!(parsed.issues, []);
+        let stem = &parsed.record.stems[0];
+        assert_eq!(stem.date("observed"), date::parse("2026-11-01"));
+        assert_eq!(stem.date("expires"), date::parse("2026-12-01"));
+        assert_eq!(stem.date("run"), None);
+        assert_eq!(stem.date("assessed"), None);
+    }
+
+    #[test]
     fn a_record_without_stems_is_valid() {
         let parsed = parse(&record_with_stems(""), "r").unwrap();
         assert_eq!(parsed.issues, []);
@@ -686,7 +706,7 @@ Confidence is medium: one board and one run.
 
     #[test]
     fn each_provenance_accepts_its_required_fields() {
-        for provenance in Provenance::ALL {
+        for &provenance in Provenance::all() {
             assert_eq!(
                 messages(&record_with_stem(provenance, None), "r"),
                 Vec::<String>::new(),
@@ -697,7 +717,7 @@ Confidence is medium: one board and one run.
 
     #[test]
     fn each_missing_required_field_is_reported() {
-        for provenance in Provenance::ALL {
+        for &provenance in Provenance::all() {
             for field in required_fields(provenance) {
                 let found = messages(&record_with_stem(provenance, Some(field)), "r");
                 let expected = match (provenance, *field) {

@@ -137,10 +137,10 @@ pub(crate) fn revise(
     let path = record_rel_path(id);
     let mut changes = Vec::new();
     if let Some(topic) = topic {
-        changes.push(Change::record_text("topic", topic, "id"));
+        changes.push(Change::record_text("topic", topic));
     }
     if let Some(recheck) = recheck {
-        changes.push(Change::record_text("recheck", recheck, "confidence"));
+        changes.push(Change::record_text("recheck", recheck));
     }
     // The body is taken apart and compared with lines that end in `\n`. A file with
     // Windows line endings gets them back when the body is written.

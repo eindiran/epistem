@@ -309,11 +309,11 @@ fn complete_fields(
     for (name, value) in computed {
         fields.insert(name.to_owned(), value);
     }
-    let required = provenance.required();
-    if required.contains(&"observed") && !fields.contains_key("observed") {
+    let requires = |name: &str| provenance.required().any(|required| required == name);
+    if requires("observed") && !fields.contains_key("observed") {
         fields.insert("observed".to_owned(), today.to_string());
     }
-    if required.contains(&"expires") && !fields.contains_key("expires") {
+    if requires("expires") && !fields.contains_key("expires") {
         let from = fields
             .get("observed")
             .and_then(|observed| date::parse(observed))
@@ -334,10 +334,9 @@ fn in_writing_order(
         "provenance".to_owned(),
         Written::Text(provenance.name().to_owned()),
     )];
-    let in_order = provenance
-        .written_first()
-        .iter()
-        .copied()
+    let first: Vec<&str> = provenance.written_first().collect();
+    let in_order = first
+        .into_iter()
         .chain(fields.keys().map(String::as_str))
         .filter(|name| fields.contains_key(*name));
     for name in in_order {
@@ -536,7 +535,7 @@ fn is_committed(store: &Store, id: &str) -> Result<bool, Error> {
 /// before the stem was observed is asked about in either case. `committed` is whether a
 /// commit holds the record.
 fn asks_for_judgment(record: &Record, stem: &Stem, committed: bool) -> bool {
-    let observed = stem.text("observed").and_then(date::parse);
+    let observed = stem.date("observed");
     let outdated = record
         .assessed
         .zip(observed)

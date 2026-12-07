@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use toml::de::{DeTable, DeValue};
 
-use crate::record::{self, FENCE, Parsed, Record};
+use crate::record::{self, FENCE, Parsed, RECORD_FIELDS, Record};
 
 /// Which table of the front matter a field is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,15 +139,9 @@ fn front_matter(text: &str) -> Result<(Range<usize>, &str), String> {
 /// `text` with the field `name` of `table` set to `value`, which is TOML source text.
 ///
 /// An existing value is replaced where it stands. A new field gets a line of its own: in
-/// a stem after the stem's last field, and in the record after the field `after` when the
-/// record has it, and otherwise first.
-fn set(
-    text: &str,
-    table: Table,
-    name: &str,
-    value: &Written,
-    after: Option<&str>,
-) -> Result<String, String> {
+/// a stem after the stem's last field, and in the record after the nearest field before
+/// it in the order of the format that the record has, or first when it has none of them.
+fn set(text: &str, table: Table, name: &str, value: &Written) -> Result<String, String> {
     let eol = line_ending(text);
     let value = value.source(eol != "\n");
     let (range, front) = front_matter(text)?;
@@ -173,10 +167,16 @@ fn set(
                 .ok_or_else(|| format!("stem {number} has no fields"))?;
             line_end(text, range.start + last)
         }
-        Table::Record => match after.and_then(span_of) {
-            Some(span) => line_end(text, range.start + span.end),
-            None => range.start,
-        },
+        Table::Record => {
+            let before = RECORD_FIELDS
+                .iter()
+                .position(|field| *field == name)
+                .map_or(&[][..], |position| &RECORD_FIELDS[..position]);
+            match before.iter().rev().find_map(|field| span_of(field)) {
+                Some(span) => line_end(text, range.start + span.end),
+                None => range.start,
+            }
+        }
     };
     Ok(format!(
         "{}{name} = {value}{eol}{}",
@@ -250,13 +250,11 @@ fn replace_body(text: &str, body: &str) -> Result<String, String> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
-    /// Set a field. `after` names the record field that a new record field is written
-    /// below.
+    /// Set a field.
     Set {
         table: Table,
         name: String,
         value: Written,
-        after: Option<&'static str>,
     },
     AppendStem(Vec<(String, Written)>),
     /// Remove the stem with this number, counted from 1.
@@ -271,29 +269,21 @@ impl Change {
             table: Table::Stem(number),
             name: name.to_owned(),
             value: Written::Text(text.to_owned()),
-            after: None,
         }
     }
 
-    /// Sets the record field `name` to the string `text`, below the field `after` when
-    /// the record does not have `name` yet.
-    pub(crate) fn record_text(name: &str, text: &str, after: &'static str) -> Self {
+    /// Sets the record field `name` to the string `text`.
+    pub(crate) fn record_text(name: &str, text: &str) -> Self {
         Self::Set {
             table: Table::Record,
             name: name.to_owned(),
             value: Written::Text(text.to_owned()),
-            after: Some(after),
         }
     }
 
     fn apply(&self, text: &str) -> Result<String, String> {
         match self {
-            Self::Set {
-                table,
-                name,
-                value,
-                after,
-            } => set(text, *table, name, value, *after),
+            Self::Set { table, name, value } => set(text, *table, name, value),
             Self::AppendStem(fields) => append_stem(text, fields),
             Self::RemoveStem(number) => remove_stem(text, *number),
             Self::Body(body) => replace_body(text, body),
@@ -410,14 +400,7 @@ mod tests {
         assert_eq!(line_ending(RECORD), "\n");
         let has_bare_line_feed = |text: &str| text.replace("\r\n", "").contains('\n');
 
-        let edited = set(
-            &windows,
-            Table::Record,
-            "assessed",
-            &text("2026-11-14"),
-            Some("confidence"),
-        )
-        .unwrap();
+        let edited = set(&windows, Table::Record, "assessed", &text("2026-11-14")).unwrap();
         assert!(
             edited.contains("confidence = \"low\"\r\nassessed = \"2026-11-14\"\r\nrecheck"),
             "{edited:?}"
@@ -435,19 +418,19 @@ mod tests {
             ),
             "{appended:?}"
         );
-        let replaced = set(&windows, Table::Stem(1), "run", &text("a\nb"), None).unwrap();
+        let replaced = set(&windows, Table::Stem(1), "run", &text("a\nb")).unwrap();
         assert!(!has_bare_line_feed(&replaced), "{replaced:?}");
     }
 
     #[test]
     fn a_value_is_replaced_where_it_stands() {
-        let edited = set(RECORD, Table::Record, "confidence", &text("high"), None).unwrap();
+        let edited = set(RECORD, Table::Record, "confidence", &text("high")).unwrap();
         assert_eq!(
             edited,
             RECORD.replace("confidence = \"low\"", "confidence = \"high\"")
         );
         // A value over several lines, and one followed by a comment.
-        let edited = set(RECORD, Table::Stem(1), "output", &text("batch: 80"), None).unwrap();
+        let edited = set(RECORD, Table::Stem(1), "output", &text("batch: 80")).unwrap();
         assert_eq!(
             edited,
             RECORD.replace(
@@ -455,14 +438,7 @@ mod tests {
                 "output = \"batch: 80\""
             )
         );
-        let edited = set(
-            RECORD,
-            Table::Stem(1),
-            "observed",
-            &text("2026-11-14"),
-            None,
-        )
-        .unwrap();
+        let edited = set(RECORD, Table::Stem(1), "observed", &text("2026-11-14")).unwrap();
         assert_eq!(
             edited,
             RECORD.replace(
@@ -471,20 +447,13 @@ mod tests {
             )
         );
         // The same name in another table is left alone.
-        let edited = set(RECORD, Table::Stem(2), "id", &text("else"), None).unwrap();
+        let edited = set(RECORD, Table::Stem(2), "id", &text("else")).unwrap();
         assert_eq!(edited, RECORD.replace("id = \"other\"", "id = \"else\""));
     }
 
     #[test]
     fn a_new_field_gets_a_line_of_its_own() {
-        let edited = set(
-            RECORD,
-            Table::Record,
-            "assessed",
-            &text("2026-11-14"),
-            Some("confidence"),
-        )
-        .unwrap();
+        let edited = set(RECORD, Table::Record, "assessed", &text("2026-11-14")).unwrap();
         assert_eq!(
             edited,
             RECORD.replace(
@@ -492,18 +461,36 @@ mod tests {
                 "confidence = \"low\"\nassessed = \"2026-11-14\"\n"
             )
         );
-        // Without the field to follow, it goes first.
+        // It follows the nearest field before it in the format's order that is there.
+        let no_confidence = RECORD.replace("confidence = \"low\"\n", "");
         let edited = set(
-            RECORD,
+            &no_confidence,
             Table::Record,
             "assessed",
             &text("2026-11-14"),
-            Some("gone"),
         )
         .unwrap();
-        assert!(edited.starts_with("+++\nassessed = \"2026-11-14\"\nid = \"r\"\n"));
+        assert!(
+            edited
+                .contains("topic = \"t\"  # what it is about\nassessed = \"2026-11-14\"\nrecheck"),
+            "{edited}"
+        );
+        let edited = set(RECORD, Table::Record, "judged", &text("0123456789abcdef")).unwrap();
+        assert!(
+            edited.contains("confidence = \"low\"\njudged = \"0123456789abcdef\"\nrecheck"),
+            "{edited}"
+        );
+        // With none of them, and for a name the format does not have, it goes first.
+        let only_recheck = "+++\nrecheck = \"c\"\n+++\n\nA claim.\n";
+        for name in ["topic", "unknown"] {
+            let edited = set(only_recheck, Table::Record, name, &text("x")).unwrap();
+            assert!(
+                edited.starts_with(&format!("+++\n{name} = \"x\"\nrecheck = \"c\"\n")),
+                "{edited}"
+            );
+        }
         // In a stem it follows the stem's last field, before the next stem.
-        let edited = set(RECORD, Table::Stem(1), "key", &text("K"), None).unwrap();
+        let edited = set(RECORD, Table::Stem(1), "key", &text("K")).unwrap();
         assert_eq!(
             edited,
             RECORD.replace(
@@ -511,14 +498,7 @@ mod tests {
                 "expires = \"2026-12-01\"\nkey = \"K\"\n"
             )
         );
-        let edited = set(
-            RECORD,
-            Table::Stem(2),
-            "observed",
-            &text("2026-11-14"),
-            None,
-        )
-        .unwrap();
+        let edited = set(RECORD, Table::Stem(2), "observed", &text("2026-11-14")).unwrap();
         assert_eq!(
             edited,
             RECORD.replace(
@@ -532,13 +512,13 @@ mod tests {
     fn a_stem_that_is_not_there_cannot_be_edited() {
         for number in [0, 3] {
             assert_eq!(
-                set(RECORD, Table::Stem(number), "key", &text("K"), None),
+                set(RECORD, Table::Stem(number), "key", &text("K")),
                 Err(format!("the record has no stem {number}"))
             );
         }
         let without = "+++\nid = \"r\"\n+++\n\nA claim.\n";
         assert_eq!(
-            set(without, Table::Stem(1), "key", &text("K"), None),
+            set(without, Table::Stem(1), "key", &text("K")),
             Err("the record has no stem 1".to_owned())
         );
     }
@@ -686,7 +666,7 @@ mod tests {
                 assert_eq!(&appended[range.end..], rest, "{value:?}");
                 assert!(kept_line_ends(&appended), "{value:?}");
 
-                let replaced = set(&record, Table::Stem(1), "run", &text(&value), None).unwrap();
+                let replaced = set(&record, Table::Stem(1), "run", &text(&value)).unwrap();
                 let (range, front) = front_matter(&replaced).unwrap();
                 let read = stems(front);
                 assert_eq!(read[0]["run"].as_str(), Some(&*value), "{value:?}");

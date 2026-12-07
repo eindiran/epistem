@@ -182,12 +182,12 @@ fn pick(record: &Record, number: Option<usize>) -> Result<usize, Error> {
 /// default period. `expires` never moves back: a date far ahead, which no period after
 /// `today` reaches or the calendar cannot hold, stays as it is.
 fn redate(stem: &Stem, today: Date) -> Vec<(&'static str, String)> {
-    let observed = stem.text("observed").and_then(date::parse);
+    let observed = stem.date("observed");
     let mut dates = Vec::new();
     if observed.is_some() {
         dates.push(("observed", today.to_string()));
     }
-    if let Some(expires) = stem.text("expires").and_then(date::parse) {
+    if let Some(expires) = stem.date("expires") {
         let period = observed
             .and_then(|observed| date::days_between(observed, expires))
             .filter(|days| *days >= 0)
@@ -476,11 +476,7 @@ pub(crate) fn refresh(
         .map(|(name, text)| Change::stem_text(number, name, text))
         .collect();
     if reassessed {
-        changes.push(Change::record_text(
-            "assessed",
-            &today.to_string(),
-            "confidence",
-        ));
+        changes.push(Change::record_text("assessed", &today.to_string()));
     }
     if changes.is_empty() {
         return Ok(true);

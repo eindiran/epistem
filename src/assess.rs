@@ -6,7 +6,6 @@ use std::io::Write;
 
 use jiff::civil::Date;
 
-use crate::date;
 use crate::edit::{Change, Table, Written};
 use crate::error::Error;
 use crate::record::Confidence;
@@ -29,7 +28,7 @@ pub(crate) fn assess(
         .record
         .stems
         .iter()
-        .filter_map(|stem| stem.text("observed").and_then(date::parse))
+        .filter_map(|stem| stem.date("observed"))
         .fold(today, Date::max);
     let path = record_rel_path(id);
     let mut changes = Vec::new();
@@ -38,17 +37,12 @@ pub(crate) fn assess(
             table: Table::Record,
             name: "confidence".to_owned(),
             value: Written::Text(confidence.name().to_owned()),
-            after: Some("topic"),
         });
     }
-    changes.push(Change::record_text(
-        "assessed",
-        &assessed.to_string(),
-        "confidence",
-    ));
+    changes.push(Change::record_text("assessed", &assessed.to_string()));
     // Which stems were judged. The day alone is the same for a second judgment on it.
     let judged = state::evidence_digest(&before.record.stems);
-    changes.push(Change::record_text("judged", &judged, "assessed"));
+    changes.push(Change::record_text("judged", &judged));
     let after = stem::save(
         store,
         id,

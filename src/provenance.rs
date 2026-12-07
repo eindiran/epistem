@@ -22,16 +22,29 @@ pub(crate) enum Provenance {
     Record,
 }
 
+/// What a field is to a stem of one provenance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// The stem must carry the field.
+    Required,
+    /// The stem may carry the field in place of the required field `of`. `purpose` says
+    /// what it is for, as the end of a message about a stem that has neither.
+    InPlaceOf {
+        of: &'static str,
+        purpose: &'static str,
+    },
+    /// One of the ways a `source` stem says what the text it cites holds. The stem must
+    /// carry at least one, and the parser reports a stem with none.
+    Evidence,
+}
+
+const REQUIRED: Role = Role::Required;
+
 impl Provenance {
-    pub(crate) const ALL: [Self; 7] = [
-        Self::Message,
-        Self::Post,
-        Self::Document,
-        Self::Source,
-        Self::Command,
-        Self::Measurement,
-        Self::Record,
-    ];
+    /// Every provenance. The list is the one clap derives, which leaves no variant out.
+    pub(crate) fn all() -> &'static [Self] {
+        <Self as clap::ValueEnum>::value_variants()
+    }
 
     /// The value of a stem's `provenance` field.
     pub(crate) fn name(self) -> &'static str {
@@ -47,56 +60,107 @@ impl Provenance {
     }
 
     pub(crate) fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
+        Self::all()
+            .iter()
+            .copied()
             .find(|provenance| provenance.name() == name)
     }
 
-    /// Fields a stem of this provenance must carry, unless [`Self::in_place_of`] names a
-    /// field that stands in for one.
-    ///
-    /// A `source` stem also needs `quote`, `sha256`, or `absent`. That choice cannot be
-    /// listed here and is enforced by the parser.
-    pub(crate) fn required(self) -> &'static [&'static str] {
+    /// The fields that make up a stem of this provenance, each with its role, in the
+    /// order `epistem stem add` writes those it was given. Any other known field may be
+    /// on the stem too, and is written after these.
+    fn fields(self) -> &'static [(&'static str, Role)] {
         match self {
-            Self::Message => &["who", "where", "quote", "observed", "expires"],
-            Self::Post => &["url", "quote", "observed", "expires"],
-            Self::Document => &["title", "revision", "locator", "quote", "observed"],
-            Self::Source => &["path"],
-            Self::Command => &["run", "output", "observed", "expires"],
-            Self::Measurement => &[
-                "instrument",
-                "method",
-                "value",
-                "uncertainty",
-                "samples",
-                "by",
-                "observed",
+            Self::Message => &[
+                ("who", REQUIRED),
+                ("where", REQUIRED),
+                ("quote", REQUIRED),
+                ("observed", REQUIRED),
+                ("expires", REQUIRED),
             ],
-            Self::Record => &["id"],
+            Self::Post => &[
+                ("url", REQUIRED),
+                ("quote", REQUIRED),
+                ("observed", REQUIRED),
+                ("expires", REQUIRED),
+            ],
+            Self::Document => &[
+                ("title", REQUIRED),
+                ("revision", REQUIRED),
+                ("locator", REQUIRED),
+                ("quote", REQUIRED),
+                (
+                    "reading",
+                    Role::InPlaceOf {
+                        of: "quote",
+                        purpose: "for what was read from a figure",
+                    },
+                ),
+                ("observed", REQUIRED),
+            ],
+            Self::Source => &[
+                ("path", REQUIRED),
+                (
+                    "rev",
+                    Role::InPlaceOf {
+                        of: "path",
+                        purpose: "for a quote of a commit's message",
+                    },
+                ),
+                ("quote", Role::Evidence),
+                ("absent", Role::Evidence),
+                ("sha256", Role::Evidence),
+            ],
+            Self::Command => &[
+                ("run", REQUIRED),
+                ("output", REQUIRED),
+                ("observed", REQUIRED),
+                ("expires", REQUIRED),
+            ],
+            Self::Measurement => &[
+                ("instrument", REQUIRED),
+                ("method", REQUIRED),
+                ("value", REQUIRED),
+                ("uncertainty", REQUIRED),
+                ("samples", REQUIRED),
+                ("by", REQUIRED),
+                ("observed", REQUIRED),
+            ],
+            Self::Record => &[("id", REQUIRED)],
         }
+    }
+
+    /// The fields a stem of this provenance must carry, unless [`Self::in_place_of`]
+    /// names a field that stands in for one.
+    pub(crate) fn required(self) -> impl Iterator<Item = &'static str> {
+        self.fields()
+            .iter()
+            .filter(|(_, role)| *role == Role::Required)
+            .map(|(name, _)| *name)
     }
 
     /// The field that a stem of this provenance may carry in place of the required field
     /// `field`, and what it is for, as the end of a message about a stem with neither.
     pub(crate) fn in_place_of(self, field: &str) -> Option<(&'static str, &'static str)> {
-        match (self, field) {
-            (Self::Source, "path") => Some(("rev", "for a quote of a commit's message")),
-            (Self::Document, "quote") => Some(("reading", "for what was read from a figure")),
+        self.fields().iter().find_map(|(name, role)| match role {
+            Role::InPlaceOf { of, purpose } if *of == field => Some((*name, *purpose)),
             _ => None,
-        }
+        })
+    }
+
+    /// The fields of which a stem of this provenance must carry at least one. Only a
+    /// `source` stem has any.
+    pub(crate) fn evidence(self) -> impl Iterator<Item = &'static str> {
+        self.fields()
+            .iter()
+            .filter(|(_, role)| *role == Role::Evidence)
+            .map(|(name, _)| *name)
     }
 
     /// The fields of a new stem in the order `epistem stem add` writes those it was given.
     /// Fields that are not listed follow in the order of their names.
-    pub(crate) fn written_first(self) -> &'static [&'static str] {
-        match self {
-            Self::Source => &["path", "rev", "quote", "absent", "sha256"],
-            Self::Document => &[
-                "title", "revision", "locator", "quote", "reading", "observed",
-            ],
-            _ => self.required(),
-        }
+    pub(crate) fn written_first(self) -> impl Iterator<Item = &'static str> {
+        self.fields().iter().map(|(name, _)| *name)
     }
 }
 
@@ -183,26 +247,51 @@ mod tests {
 
     #[test]
     fn every_field_a_provenance_names_has_a_kind() {
-        for provenance in Provenance::ALL {
-            for field in provenance.required() {
-                assert!(field_kind(field).is_some(), "{provenance}: {field}");
-                if let Some((stand_in, _)) = provenance.in_place_of(field) {
-                    assert!(field_kind(stand_in).is_some(), "{provenance}: {stand_in}");
-                }
-            }
-            for field in provenance.written_first() {
+        for provenance in Provenance::all() {
+            for (field, _) in provenance.fields() {
                 assert!(field_kind(field).is_some(), "{provenance}: {field}");
             }
         }
     }
 
     #[test]
-    fn the_writing_order_starts_with_every_required_field() {
-        for provenance in Provenance::ALL {
-            let first = provenance.written_first();
-            for field in provenance.required() {
-                assert!(first.contains(field), "{provenance}: {field}");
+    fn a_field_stands_in_for_a_required_field_of_its_provenance() {
+        for provenance in Provenance::all() {
+            for (field, role) in provenance.fields() {
+                if let Role::InPlaceOf { of, .. } = role {
+                    assert!(
+                        provenance.required().any(|required| required == *of),
+                        "{provenance}: {field} for {of}"
+                    );
+                }
             }
         }
+        assert_eq!(
+            Provenance::Source.in_place_of("path"),
+            Some(("rev", "for a quote of a commit's message"))
+        );
+        assert_eq!(Provenance::Source.in_place_of("quote"), None);
+        assert_eq!(Provenance::Command.in_place_of("run"), None);
+    }
+
+    #[test]
+    fn only_a_source_stem_has_a_choice_of_evidence() {
+        for provenance in Provenance::all() {
+            let evidence: Vec<&str> = provenance.evidence().collect();
+            if *provenance == Provenance::Source {
+                assert_eq!(evidence, ["quote", "absent", "sha256"]);
+            } else {
+                assert_eq!(evidence, Vec::<&str>::new(), "{provenance}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_provenance_that_clap_knows_has_a_name_that_reads_back() {
+        assert_eq!(Provenance::all().len(), 7);
+        for provenance in Provenance::all() {
+            assert_eq!(Provenance::from_name(provenance.name()), Some(*provenance));
+        }
+        assert_eq!(Provenance::from_name("Source"), None);
     }
 }

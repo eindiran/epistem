@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn every_provenance_gets_its_required_fields_and_no_others() {
-        for provenance in Provenance::ALL {
+        for &provenance in Provenance::all() {
             let text = template(&draft(&[provenance]), TODAY);
             let parsed = record::parse(&text, "r").unwrap();
             for issue in &parsed.issues {

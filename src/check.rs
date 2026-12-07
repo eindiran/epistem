@@ -105,14 +105,17 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     let ids: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
     findings.extend(content::check(&reading, &files, &ids, today)?);
     findings.extend(misplaced(tree)?);
-    findings.extend(if staged {
-        index::check_staged_block(&files, &agents, repo)?
-    } else {
-        index::check_block(&files, &agents)
-    });
-    findings.extend(index::check_size(&files, settings.max_index_lines));
+    if let Some(block) = index::expected(&files) {
+        findings.extend(if staged {
+            index::check_staged_block(&block, &files, &agents, repo)?
+        } else {
+            index::check_block(&block, &agents)
+        });
+        findings.extend(index::check_size(&block, settings.max_index_lines));
+    }
     findings.extend(temporary_files(repo, staged)?);
     findings.extend(artifact::check(repo.root(), &tracked, &files)?);
+    let base = base_commit(repo, base)?;
     findings.extend(confidence::check(repo.root(), &files, base, staged)?);
     let docs = doc_sizes(repo, snapshot.as_ref(), base, &settings.doc_skip)?;
     findings.extend(docs.findings);
@@ -130,9 +133,26 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     }))
 }
 
+/// The revision that a check compares the repository with when the command names none.
+const DEFAULT_BASE: &str = "HEAD";
+
+/// The commit that the confidence check and the doc check compare with: `base`, or
+/// `HEAD` when the command names none. `None` in a repository with no commit. Fails for
+/// a `base` that names no commit.
+fn base_commit<'a>(repo: &Store, base: Option<&'a str>) -> Result<Option<&'a str>, Error> {
+    let rev = base.unwrap_or(DEFAULT_BASE);
+    if git::is_commit(repo.root(), rev)? {
+        Ok(Some(rev))
+    } else if base.is_some() {
+        Err(Error::Invalid(format!("`{rev}` does not name a commit")))
+    } else {
+        Ok(None)
+    }
+}
+
 /// The line limits of the docs that git tracks outside the store and the paths in
 /// `skip`, read from `snapshot` for a staged run and from the work tree otherwise. A doc
-/// is compared with `base`, by default `HEAD`, and is new in a repository with no commit.
+/// is compared with the commit `base`, and is new in a repository with no commit.
 fn doc_sizes(
     repo: &Store,
     snapshot: Option<&Snapshot>,
@@ -148,8 +168,6 @@ fn doc_sizes(
         }
         None => repo.root(),
     };
-    let rev = base.unwrap_or(confidence::DEFAULT_BASE);
-    let base = git::is_commit(repo.root(), rev)?.then_some(rev);
     docs::check(files, repo.root(), &paths, base, snapshot.is_some())
 }
 

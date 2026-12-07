@@ -1397,3 +1397,110 @@ fn the_review_takes_for_a_pointer_what_the_check_takes_for_one() {
         .collect();
     assert_eq!(dangling, ["docs/limits.md", "src/worker.py"]);
 }
+
+#[test]
+fn the_review_gives_the_reason_and_leaves_what_to_do_to_show() {
+    let repo = Repo::new();
+    repo.store();
+    repo.write("src/limits.py", "MAX_BATCH = 80\nRETRY = 3\n");
+    repo.write("data/table.bin", "second");
+    repo.git(&["add", "src", "data"]);
+    // `printf first | shasum -a 256`: the file held `first` when the stem was written.
+    let digest = "a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e";
+    let source = |fields: &str| format!("\n[[stem]]\nprovenance = \"source\"\n{fields}\n");
+    // One record for each way a stem goes stale, each with its own way to put it right.
+    repo.record(
+        "absent",
+        &source("path = \"src/limits.py\"\nabsent = \"RETRY\""),
+    );
+    repo.record(
+        "digest",
+        &source(&format!("path = \"data/table.bin\"\nsha256 = \"{digest}\"")),
+    );
+    repo.record("expired", &command_stem("batch: 100", "2026-11-10"));
+    repo.record("moved", &source_stem("src/gone.py", "MAX_BATCH = 50"));
+    repo.record("quote", &source_stem("src/limits.py", "MAX_BATCH = 50"));
+    // Named by a doc, so that the stale stem is each record's only reason.
+    repo.write(
+        "docs/limits.md",
+        "See epistem/absent.md, epistem/digest.md, epistem/expired.md, epistem/moved.md, and\nepistem/quote.md.\n",
+    );
+    repo.git(&["add", "docs"]);
+
+    let second = "16367aacb67a4a017c8da8ab95682ccb390863780f7114dda0a0e0c55644c7c4";
+    let stale = [
+        (
+            "absent",
+            "stem 1 (source): the `absent` text is in `src/limits.py`".to_owned(),
+            ": read the claim again and correct the record",
+        ),
+        (
+            "digest",
+            format!("stem 1 (source): the SHA-256 of `data/table.bin` is now {second}"),
+            ": record the new digest with `epistem stem refresh digest 1 --accept`",
+        ),
+        (
+            "expired",
+            "stem 1 (command): expired on 2026-11-10".to_owned(),
+            ": run the command again and pipe its output to `epistem stem refresh expired 1`",
+        ),
+        (
+            "moved",
+            "stem 1 (source): `src/gone.py` does not exist".to_owned(),
+            ": if the file moved, add a stem that cites it where it is now, then remove this one with `epistem stem remove moved 1`",
+        ),
+        (
+            "quote",
+            "stem 1 (source): the quote is not in `src/limits.py`".to_owned(),
+            ": quote the file again with `epistem stem refresh quote 1 lines=<n>-<m>`",
+        ),
+    ];
+    let listed: Vec<String> = stale
+        .iter()
+        .map(|(id, reason, _)| {
+            format!("{id}  [needs-recheck]  medium  topic of {id}\n  - needs a recheck: {reason}\n")
+        })
+        .collect();
+    assert_eq!(
+        repo.ok(&["list", "--review"]).stdout,
+        format!(
+            "{}Each line is a reason to read the record again, not a verdict. Delete or merge a record only after reading it.\n",
+            listed.concat()
+        )
+    );
+    for (id, reason, what_to_do) in &stale {
+        let shown = repo.ok(&["show", id]).stdout;
+        let line = format!("- {reason}{what_to_do}");
+        assert_eq!(shown.lines().nth(1), Some(line.as_str()), "{id}");
+    }
+}
+
+#[test]
+fn a_field_that_a_command_adds_goes_where_the_format_has_it() {
+    let repo = Repo::new();
+    repo.store();
+    // Written by hand with two of its fields left out.
+    repo.write(
+        "epistem/r.md",
+        "+++\nid = \"r\"\ntopic = \"a topic\"\n+++\n\nA claim.\n",
+    );
+    repo.ok(&["index"]);
+
+    repo.ok(&["revise", "r", "--recheck", "Run the recheck."]);
+    assert_eq!(
+        repo.read("epistem/r.md"),
+        "+++\nid = \"r\"\ntopic = \"a topic\"\nrecheck = \"Run the recheck.\"\n+++\n\nA claim.\n"
+    );
+    repo.ok(&["assess", "r", "--confidence", "low"]);
+    let record = repo.read("epistem/r.md");
+    let fields: Vec<&str> = record
+        .lines()
+        .filter_map(|line| line.split_once(" = ").map(|(name, _)| name))
+        .collect();
+    assert_eq!(
+        fields,
+        ["id", "topic", "confidence", "assessed", "judged", "recheck"],
+        "{record}"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}

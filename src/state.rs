@@ -44,11 +44,37 @@ impl fmt::Display for State {
     }
 }
 
+/// One reason for a record's state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reason {
+    /// What is wrong, such as `stem 1 (command): expired on 2026-11-10`.
+    pub(crate) text: String,
+    /// What to do about it, written to follow the text: a colon and an instruction, or
+    /// nothing. `epistem check` and `epistem show` print it, and a listing of many
+    /// records leaves it out.
+    pub(crate) hint: String,
+}
+
+impl Reason {
+    fn new(text: String) -> Self {
+        Self {
+            text,
+            hint: String::new(),
+        }
+    }
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", self.text, self.hint)
+    }
+}
+
 /// A record's state and the reasons for it. `Supported` has no reasons.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Assessment {
     pub(crate) state: State,
-    pub(crate) reasons: Vec<String>,
+    pub(crate) reasons: Vec<Reason>,
 }
 
 /// Collapses runs of whitespace, so that reindenting a file does not break a quote of it.
@@ -407,9 +433,44 @@ pub(crate) fn source_drift(
 
 /// The stem's `expires` date when it is before `today`. A stem is valid through its
 /// expiry date.
-pub(crate) fn expired(stem: &Stem, today: Date) -> Option<&str> {
+fn expired(stem: &Stem, today: Date) -> Option<&str> {
     let expires = stem.text("expires")?;
     (date::parse(expires)? < today).then_some(expires)
+}
+
+/// The reason that stem `number` of the record `id` is stale by its date, when it is
+/// past `expires`.
+pub(crate) fn expiry_reason(id: &str, number: usize, stem: &Stem, today: Date) -> Option<Reason> {
+    let expires = expired(stem, today)?;
+    Some(Reason {
+        text: format!("{}: expired on {expires}", stem.label(number - 1)),
+        hint: refresh_hint(id, number, stem),
+    })
+}
+
+/// The reasons that the `source` stem `number` of the record `id` is stale: each way in
+/// which it no longer matches what it cites. `files` and `repo` are where
+/// [`Cited::read`] reads.
+pub(crate) fn drift_reasons(
+    files: &Path,
+    repo: &Path,
+    id: &str,
+    number: usize,
+    stem: &Stem,
+) -> Result<Vec<Reason>, NotCompared> {
+    let drift = source_drift(files, repo, stem)?;
+    if drift.is_empty() {
+        return Ok(Vec::new());
+    }
+    let label = stem.label(number - 1);
+    let hint = drift_hint(files, id, number, stem);
+    Ok(drift
+        .into_iter()
+        .map(|drift| Reason {
+            text: format!("{label}: {drift}"),
+            hint: hint.clone(),
+        })
+        .collect())
 }
 
 pub(crate) fn holds_only_a_digest(stem: &Stem) -> bool {
@@ -421,7 +482,7 @@ pub(crate) fn holds_only_a_digest(stem: &Stem) -> bool {
 ///
 /// A file that is not there cannot be quoted again, and `stem refresh` takes no other
 /// path, so the stem is replaced by one that cites the file where it is now.
-pub(crate) fn drift_hint(files: &Path, id: &str, number: usize, stem: &Stem) -> String {
+fn drift_hint(files: &Path, id: &str, number: usize, stem: &Stem) -> String {
     let gone = matches!(Cited::of(stem), Some(Cited::File(path))
         if fs::symlink_metadata(files.join(path)).is_err());
     if gone && (stem.text("quote").is_some() || stem.text("sha256").is_some()) {
@@ -435,7 +496,7 @@ pub(crate) fn drift_hint(files: &Path, id: &str, number: usize, stem: &Stem) -> 
 
 /// How to recheck stem `number` of the record `id` with a command, for the end of a line
 /// about it. Empty for a stem that only its writer can recheck.
-pub(crate) fn refresh_hint(id: &str, number: usize, stem: &Stem) -> String {
+fn refresh_hint(id: &str, number: usize, stem: &Stem) -> String {
     match stem.provenance {
         Some(Provenance::Command) => format!(
             ": run the command again and pipe its output to `epistem stem refresh {id} {number}`"
@@ -547,7 +608,7 @@ pub(crate) fn assess(
                         Some(State::Invalid) => format!("{label}: record `{id}` is invalid"),
                         Some(State::Hypothesis | State::Supported) => continue,
                     };
-                    assessments[index].reasons.push(reason);
+                    assessments[index].reasons.push(Reason::new(reason));
                 }
             }
             // The record has stems and none is stale, yet it does not rest on evidence.
@@ -568,7 +629,7 @@ pub(crate) fn assess(
                     } else {
                         format!("{label}: record `{id}` is a hypothesis")
                     };
-                    assessments[index].reasons.push(reason);
+                    assessments[index].reasons.push(Reason::new(reason));
                 }
             }
             State::Invalid | State::Hypothesis | State::Supported => {}
@@ -638,7 +699,7 @@ fn assess_alone(root: &Path, file: &RecordFile, errors: &[String], today: Date) 
         Err(message) => {
             return Assessment {
                 state: State::Invalid,
-                reasons: vec![message.clone()],
+                reasons: vec![Reason::new(message.clone())],
             };
         }
     };
@@ -648,6 +709,7 @@ fn assess_alone(root: &Path, file: &RecordFile, errors: &[String], today: Date) 
             .iter()
             .map(|issue| issue.message.clone())
             .chain(errors.iter().cloned())
+            .map(Reason::new)
             .collect();
         return Assessment {
             state: State::Invalid,
@@ -656,32 +718,28 @@ fn assess_alone(root: &Path, file: &RecordFile, errors: &[String], today: Date) 
     }
     let stems = &parsed.record.stems;
     if stems.is_empty() {
-        let reason = "no stems: a hypothesis that has not been checked".to_owned();
+        let reason = Reason::new("no stems: a hypothesis that has not been checked".to_owned());
         return Assessment {
             state: State::Hypothesis,
             reasons: vec![reason],
         };
     }
+    // The reasons `epistem check` gives, so that `epistem show` also says what to do
+    // about a stale stem.
     let mut reasons = Vec::new();
     for (index, stem) in stems.iter().enumerate() {
-        let label = stem.label(index);
-        // The same line `epistem check` prints, so that `epistem show` also says what
-        // to do about a stale stem.
-        let hint = refresh_hint(&file.file_id, index + 1, stem);
+        let number = index + 1;
         if stem.provenance == Some(Provenance::Source) {
-            let fix = drift_hint(root, &file.file_id, index + 1, stem);
-            match source_drift(root, root, stem) {
-                Ok(drift) => reasons.extend(
-                    drift
-                        .into_iter()
-                        .map(|drift| format!("{label}: {drift}{fix}")),
-                ),
-                Err(not_compared) => reasons.push(format!("{label}: {}", not_compared.message)),
+            match drift_reasons(root, root, &file.file_id, number, stem) {
+                Ok(drift) => reasons.extend(drift),
+                Err(not_compared) => reasons.push(Reason::new(format!(
+                    "{}: {}",
+                    stem.label(index),
+                    not_compared.message
+                ))),
             }
         }
-        if let Some(expires) = expired(stem, today) {
-            reasons.push(format!("{label}: expired on {expires}{hint}"));
-        }
+        reasons.extend(expiry_reason(&file.file_id, number, stem, today));
     }
     let state = if reasons.is_empty() {
         State::Supported
@@ -694,6 +752,19 @@ fn assess_alone(root: &Path, file: &RecordFile, errors: &[String], today: Date) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A reason is compared with the line that `epistem show` prints for it.
+    impl PartialEq<&str> for Reason {
+        fn eq(&self, other: &&str) -> bool {
+            other.strip_prefix(self.text.as_str()) == Some(self.hint.as_str())
+        }
+    }
+
+    impl PartialEq<String> for Reason {
+        fn eq(&self, other: &String) -> bool {
+            *self == other.as_str()
+        }
+    }
 
     const TODAY: Date = Date::constant(2026, 11, 14);
 
@@ -875,6 +946,7 @@ mod tests {
         assert_eq!(assessed[0].state, State::NeedsRecheck);
         assert!(
             assessed[0].reasons[0]
+                .text
                 .starts_with("stem 1 (source): the SHA-256 of `part.step` is now ")
         );
     }
