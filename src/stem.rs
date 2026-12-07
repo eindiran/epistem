@@ -422,28 +422,35 @@ pub(crate) fn add(
             message: "the stem did not read back as it was given: add it by hand".to_owned(),
         });
     }
+    // What the lines after the write say is found out before it. A command that fails
+    // has then written nothing.
+    let untracked = match fields.get("path") {
+        Some(cited) if provenance == Provenance::Source && !pinned => {
+            git::tracked(store.root(), &[cited.as_str()])?.is_empty()
+        }
+        _ => false,
+    };
+    let repeated = match (stem.text("quote"), Cited::of(stem)) {
+        (Some(quote), Some(cited)) => repeated_quote(store, cited, quote)?,
+        _ => None,
+    };
+    let judge = before.record.confidence.is_some()
+        && asks_for_judgment(&parsed.record, stem, is_committed(store, id)?);
     store.write(id, &edited)?;
 
     let label = record::stem_label(number, Some(provenance));
     writeln!(out, "added {label} to {path}").map_err(Error::Output)?;
-    if provenance == Provenance::Source
-        && !pinned
-        && let Some(cited) = fields.get("path")
-        && git::tracked(store.root(), &[cited.as_str()])?.is_empty()
-    {
+    if untracked && let Some(cited) = fields.get("path") {
         writeln!(
             out,
             "`{cited}` is not tracked by git: run `git add {cited}` with the record, so that the commit holds the file the stem cites."
         )
         .map_err(Error::Output)?;
     }
-    if let Some(quote) = stem.text("quote")
-        && let Some(cited) = Cited::of(stem)
-        && let Some(note) = repeated_quote(store, cited, quote)?
-    {
+    if let Some(note) = repeated {
         writeln!(out, "{note}").map_err(Error::Output)?;
     }
-    if before.record.confidence.is_some() && asks_for_judgment(store, id, &parsed.record, stem)? {
+    if judge {
         writeln!(out, "{}", judge_again(id)).map_err(Error::Output)?;
     }
     Ok(())
@@ -470,6 +477,8 @@ pub(crate) fn remove(
     };
     let mut kept = stems.clone();
     let removed = kept.remove(index);
+    let judge = before.record.confidence.is_some()
+        && (before.record.judged.is_some() || is_committed(store, id)?);
     save(
         store,
         id,
@@ -503,9 +512,7 @@ pub(crate) fn remove(
             ),
         )?;
     }
-    if before.record.confidence.is_some()
-        && (before.record.judged.is_some() || is_committed(store, id)?)
-    {
+    if judge {
         say(out, &judge_again(id))?;
     }
     Ok(())
@@ -536,14 +543,15 @@ fn judgment_covers(store: &Store, id: &str, record: &Record) -> Result<bool, Err
 /// that its evidence changed: `stem` was added to it or holds other evidence. A digest in
 /// `judged` no longer matches. Without one the stems are compared with the record at
 /// `HEAD`, so a record that no commit holds yet is not asked about. A judgment dated
-/// before the stem was observed is asked about in either case.
-fn asks_for_judgment(store: &Store, id: &str, record: &Record, stem: &Stem) -> Result<bool, Error> {
+/// before the stem was observed is asked about in either case. `committed` is whether a
+/// commit holds the record.
+fn asks_for_judgment(record: &Record, stem: &Stem, committed: bool) -> bool {
     let observed = stem.text("observed").and_then(date::parse);
     let outdated = record
         .assessed
         .zip(observed)
         .is_some_and(|(assessed, observed)| assessed < observed);
-    Ok(outdated || record.judged.is_some() || is_committed(store, id)?)
+    outdated || record.judged.is_some() || committed
 }
 
 /// `text` with each Markdown link `[label](target)` replaced by its label.
@@ -1017,6 +1025,8 @@ pub(crate) fn refresh(
         return Ok(true);
     }
     let path = record_rel_path(id);
+    // Asked before the write, so that a command that fails has written nothing.
+    let committed = !confirmed && record.confidence.is_some() && is_committed(store, id)?;
     // New output can hold a secret or take the record over its size limit.
     let parsed = save(
         store,
@@ -1040,7 +1050,7 @@ pub(crate) fn refresh(
     say_what_changed(out, id, refreshed, reassessed.then_some(today), confirmed)?;
     if !confirmed
         && record.confidence.is_some()
-        && asks_for_judgment(store, id, &parsed.record, refreshed)?
+        && asks_for_judgment(&parsed.record, refreshed, committed)
     {
         say(out, &judge_again(id))?;
     }
