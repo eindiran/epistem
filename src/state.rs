@@ -342,6 +342,23 @@ pub(crate) fn holds_only_a_digest(stem: &Stem) -> bool {
     stem.text("quote").is_none() && stem.text("sha256").is_some()
 }
 
+/// What to do about stem `number` of the record `id` when it no longer matches what it
+/// cites, for the end of a line about it. `files` is where the cited file is read.
+///
+/// A file that is not there cannot be quoted again, and `stem refresh` takes no other
+/// path, so the stem is replaced by one that cites the file where it is now.
+pub(crate) fn drift_hint(files: &Path, id: &str, number: usize, stem: &Stem) -> String {
+    let gone = matches!(Cited::of(stem), Some(Cited::File(path))
+        if fs::symlink_metadata(files.join(path)).is_err());
+    if gone && (stem.text("quote").is_some() || stem.text("sha256").is_some()) {
+        format!(
+            ": if the file moved, add a stem that cites it where it is now, then remove this one with `epistem stem remove {id} {number}`"
+        )
+    } else {
+        refresh_hint(id, number, stem)
+    }
+}
+
 /// How to recheck stem `number` of the record `id` with a command, for the end of a line
 /// about it. Empty for a stem that only its writer can recheck.
 pub(crate) fn refresh_hint(id: &str, number: usize, stem: &Stem) -> String {
@@ -567,11 +584,12 @@ fn assess_alone(root: &Path, file: &RecordFile, today: Date) -> Assessment {
         // to do about a stale stem.
         let hint = refresh_hint(&file.file_id, index + 1, stem);
         if stem.provenance == Some(Provenance::Source) {
+            let fix = drift_hint(root, &file.file_id, index + 1, stem);
             match source_drift(root, root, stem) {
                 Ok(drift) => reasons.extend(
                     drift
                         .into_iter()
-                        .map(|drift| format!("{label}: {drift}{hint}")),
+                        .map(|drift| format!("{label}: {drift}{fix}")),
                 ),
                 Err(no_commit) => reasons.push(format!("{label}: {no_commit}")),
             }
@@ -742,7 +760,7 @@ mod tests {
         assert_eq!(
             assessed[0].reasons,
             [
-                "stem 1 (source): `src/net.rs` does not exist: quote the file again with `epistem stem refresh r 1 lines=<n>-<m>`"
+                "stem 1 (source): `src/net.rs` does not exist: if the file moved, add a stem that cites it where it is now, then remove this one with `epistem stem remove r 1`"
             ]
         );
     }
@@ -952,7 +970,7 @@ mod tests {
         assert_eq!(
             assessed[1].reasons,
             [
-                "stem 1 (source): `gone.rs` does not exist: quote the file again with `epistem stem refresh stale 1 lines=<n>-<m>`"
+                "stem 1 (source): `gone.rs` does not exist: if the file moved, add a stem that cites it where it is now, then remove this one with `epistem stem remove stale 1`"
             ]
         );
     }

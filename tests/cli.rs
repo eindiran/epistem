@@ -1529,7 +1529,8 @@ fn the_staged_check_reads_cited_files_and_the_block_from_the_index() {
     );
     repo.commit_all("add the record");
 
-    // The cited line changes in the index and not in the work tree.
+    // The cited line changes in the index and not in the work tree. The stem matches the
+    // file as it is there, so the file is what has to be staged.
     repo.write("src/limits.py", "MAX_BATCH = 80\n");
     repo.git(&["add", "src/limits.py"]);
     repo.write("src/limits.py", "MAX_BATCH = 50\n");
@@ -1538,9 +1539,18 @@ fn the_staged_check_reads_cited_files_and_the_block_from_the_index() {
     assert_eq!(staged.code, 1, "{staged:?}");
     assert_eq!(
         staged.stdout,
+        "epistem/batch-limit.md: error: stem 1 (source): `src/limits.py` matches the stem in the work tree and not in the index: run `git add src/limits.py` [source-drift]\n\
+         1 error, 0 warnings\n"
+    );
+    // The line differs from the stem in both, so the stem is what has to change.
+    repo.write("src/limits.py", "MAX_BATCH = 90\n");
+    let staged = repo.epistem(&["check", "--staged"]);
+    assert_eq!(
+        staged.stdout,
         "epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.py`: quote the file again with `epistem stem refresh batch-limit 1 lines=<n>-<m>` [source-drift]\n\
          1 error, 0 warnings\n"
     );
+    repo.write("src/limits.py", "MAX_BATCH = 50\n");
     repo.git(&["add", "src/limits.py"]);
 
     // A cited file that is staged for deletion is gone from the commit.
@@ -3127,6 +3137,38 @@ fn assess_does_not_take_a_record_over_its_size_limit() {
             .ends_with("over the limit of 4096 [budget]\n")
     );
     assert_eq!(repo.read("epistem/full.md"), text);
+}
+
+#[test]
+fn a_cited_file_that_moved_gets_advice_that_can_be_followed() {
+    let repo = store_with_r();
+    repo.write("src/limits.py", "MAX_BATCH = 50\n");
+    repo.git(&["add", "src"]);
+    repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=src/limits.py",
+        "lines=1",
+    ]);
+    repo.git(&["mv", "src/limits.py", "src/config.py"]);
+    let moved = repo.epistem(&["check"]);
+    assert_eq!(
+        moved.stdout,
+        "epistem/r.md: error: stem 1 (source): `src/limits.py` does not exist: if the file moved, add a stem that cites it where it is now, then remove this one with `epistem stem remove r 1` [source-drift]\n\
+         1 error, 0 warnings\n"
+    );
+    repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=src/config.py",
+        "lines=1",
+    ]);
+    repo.ok(&["stem", "remove", "r", "1"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
 }
 
 /// Whether `text` has a line feed that no carriage return precedes.

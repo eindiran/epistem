@@ -11,7 +11,11 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 const PATTERNS: [(&str, &str); 8] = [
-    ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    // PGP ends the line with ` BLOCK`.
+    (
+        "private key",
+        r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----",
+    ),
     ("AWS access key id", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     ("GitHub token", r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"),
     (
@@ -19,7 +23,13 @@ const PATTERNS: [(&str, &str); 8] = [
         r"\bgithub_pat_[A-Za-z0-9_]{22,}\b",
     ),
     ("Slack token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
-    ("API key with an sk- prefix", r"\bsk-[A-Za-z0-9_-]{20,}"),
+    // A key has a run of 20 or more characters with no hyphen, after any number of
+    // parts that end in one (`sk-proj-`, `sk-ant-api03-`). A file name or a slug that
+    // starts with `sk-` is made of shorter words.
+    (
+        "API key with an sk- prefix",
+        r"\bsk-(?:[A-Za-z0-9_]+-)*[A-Za-z0-9_]{20,}",
+    ),
     ("Google API key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
     (
         "JSON Web Token",
@@ -37,10 +47,16 @@ static URL_WITH_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A password part that stands for a value and is not one: uppercase letters and
 /// underscores (`PASSWORD`, `DB_PASSWORD`), text in angle brackets (`<password>`), a
-/// shell variable (`$NAME`, `${...}`), or only `x` or only `*` (`xxxx`, `****`).
+/// shell variable (`$NAME`, `${...}`), a field of a format string (`{password}`, `{}`,
+/// `{{password}}`, `#{password}`, `%s`, `%(password)s`), or only `x` or only `*`
+/// (`xxxx`, `****`). Code that builds a URL is quoted with such a field in it.
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:_*[A-Z][A-Z_]*|<[^<>]+>|\$\{[^{}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|[xX]+|\*+)$")
-        .expect("placeholder pattern is a valid regex")
+    Regex::new(concat!(
+        r"^(?:_*[A-Z][A-Z_]*|<[^<>]+>|\$\{[^{}]+\}|\$[A-Za-z_][A-Za-z0-9_]*",
+        r"|#?\{[^{}]*\}|\{\{[^{}]+\}\}|%(?:\([^()]+\))?[a-z]",
+        r"|[xX]+|\*+)$"
+    ))
+    .expect("placeholder pattern is a valid regex")
 });
 
 /// Whether `line` has a URL with a password that is not a placeholder. Only the password
@@ -116,11 +132,20 @@ mod tests {
                 format!("{dashes}BEGIN OPENSSH PRIVATE KEY{dashes}"),
             ),
             ("private key", format!("{dashes}BEGIN PRIVATE KEY{dashes}")),
+            (
+                "private key",
+                format!("{dashes}BEGIN PGP PRIVATE KEY BLOCK{dashes}"),
+            ),
             ("AWS access key id", sample("AKIA", 'Q', 16)),
             ("GitHub token", sample("ghp_", 'a', 36)),
             ("GitHub fine-grained token", sample("github_pat_", 'a', 30)),
             ("Slack token", sample("xoxb-", '1', 24)),
             ("API key with an sk- prefix", sample("sk-", 'a', 40)),
+            ("API key with an sk- prefix", sample("sk-proj-", 'a', 20)),
+            (
+                "API key with an sk- prefix",
+                sample("sk-ant-api03-", 'a', 20) + &sample("-", 'b', 60),
+            ),
             ("Google API key", sample("AIza", 'a', 35)),
             (
                 "JSON Web Token",
@@ -156,6 +181,12 @@ mod tests {
             "xxxx",
             "XXXXXX",
             "****",
+            "{password}",
+            "{}",
+            "{{password}}",
+            "#{password}",
+            "%s",
+            "%(password)s",
         ];
         for password in placeholders {
             assert_eq!(
@@ -182,6 +213,10 @@ mod tests {
             "<open",
             "${open",
             "_",
+            "{open",
+            "%",
+            "100%s",
+            "a{b}",
         ];
         for password in real {
             assert_eq!(
@@ -220,6 +255,10 @@ mod tests {
             "quote = \"API_KEY = os.environ['PAYLANE_KEY']\"".to_owned(),
             "run = \"ssh -i ~/.ssh/id_ed25519 host uptime\"".to_owned(),
             "The task-skipping flag is --sk-ip, and AKIA is a key id prefix.".to_owned(),
+            // Words joined by hyphens after `sk-`, as in the name of a datasheet.
+            "artifact = \".artifacts/ram/sk-hynix-h5an8g8ncjr-vkc.pdf\"".to_owned(),
+            "quote = 'url = f\"postgres://{user}:{password}@{host}/db\"'".to_owned(),
+            "quote = 'DSN = \"postgres://%s:%s@%s/db\" % parts'".to_owned(),
         ];
         for line in harmless {
             assert_eq!(kinds(&line), Vec::<&str>::new(), "{line}");

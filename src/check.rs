@@ -499,26 +499,57 @@ fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
             _ => {}
         }
         let hint = if reading.hints {
-            state::refresh_hint(&file.file_id, number, stem)
+            state::drift_hint(reading.root, &file.file_id, number, stem)
         } else {
             String::new()
         };
-        match state::source_drift(reading.root, reading.repo, stem) {
-            Ok(drift) => findings.extend(drift.into_iter().map(|drift| {
-                Finding::error(
-                    SOURCE_DRIFT,
+        let drift = match state::source_drift(reading.root, reading.repo, stem) {
+            Ok(drift) => drift,
+            Err(no_commit) => {
+                findings.push(Finding::warning(
+                    COMMIT_MISSING,
                     file.rel_path(),
-                    format!("{label}: {drift}{hint}"),
-                )
-            })),
-            Err(no_commit) => findings.push(Finding::warning(
-                COMMIT_MISSING,
-                file.rel_path(),
-                format!("{label}: {no_commit}"),
-            )),
+                    format!("{label}: {no_commit}"),
+                ));
+                continue;
+            }
+        };
+        if drift.is_empty() {
+            continue;
         }
+        // The stem matches the file as it is in the work tree, so quoting it again would
+        // change nothing: the commit lacks the file's changes.
+        if let Some(path) = unstaged_match(reading, stem) {
+            findings.push(Finding::error(
+                SOURCE_DRIFT,
+                file.rel_path(),
+                format!(
+                    "{label}: `{path}` matches the stem in the work tree and not in the index: run `git add {path}`"
+                ),
+            ));
+            continue;
+        }
+        findings.extend(drift.into_iter().map(|drift| {
+            Finding::error(
+                SOURCE_DRIFT,
+                file.rel_path(),
+                format!("{label}: {drift}{hint}"),
+            )
+        }));
     }
     findings
+}
+
+/// The path that `stem` cites, when the run reads the index and the stem matches the
+/// file in the work tree.
+fn unstaged_match<'a>(reading: &Reading, stem: &'a Stem) -> Option<&'a str> {
+    let Some(Cited::File(path)) = Cited::of(stem) else {
+        return None;
+    };
+    (reading.staged
+        && state::source_drift(reading.repo, reading.repo, stem)
+            .is_ok_and(|drift| drift.is_empty()))
+    .then_some(path)
 }
 
 fn has_stem_issues(file: &RecordFile) -> bool {
