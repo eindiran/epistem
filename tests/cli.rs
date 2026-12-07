@@ -6570,3 +6570,68 @@ fn root_in_the_repository_of_the_hook_keeps_the_index_of_the_commit() {
         "the index holds no store files, so no record is part of the commit: run `git add epistem AGENTS.md`\n"
     );
 }
+
+#[test]
+fn list_and_show_call_a_record_invalid_where_the_check_reports_an_error_in_it() {
+    let repo = store_with_r();
+    repo.write(".gitignore", "ignored.txt\n");
+    repo.write("ignored.txt", "a fact\n");
+    repo.write("docs/Notes.txt", "a fact\n");
+    repo.git(&["add", ".gitignore", "docs"]);
+    // Each record reads as a complete one. What is wrong with it shows only beside the
+    // repository and the date: a file that no commit can hold, and a day to come.
+    repo.record("ignored", &source_stem("ignored.txt", "a fact"));
+    repo.record("misspelled", &source_stem("docs/notes.txt", "a fact"));
+    let later = command_stem("batch: 100", "2026-12-20").replace("2026-11-01", "2026-11-20");
+    repo.record("later", &later);
+    repo.record(
+        "rests-on-it",
+        "\n[[stem]]\nprovenance = \"record\"\nid = \"later\"\n",
+    );
+
+    let check = repo.epistem(&["check"]);
+    assert_eq!(check.code, 1, "{check:?}");
+    let ignored = "stem 1 (source): `ignored.txt` is ignored by git, so no commit can hold it";
+    let later =
+        "stem 1 (command): `observed` is 2026-11-20, more than a day after today (2026-11-14)";
+    let misspelled = "stem 1 (source): `docs/notes.txt` is spelled `docs/Notes.txt` in the repository: cite it under that name";
+    assert_eq!(
+        check.stdout,
+        format!(
+            "epistem/ignored.md: error: {ignored} [stem-field]\n\
+             epistem/later.md: error: {later} [stem-field]\n\
+             epistem/misspelled.md: error: {misspelled} [stem-field]\n\
+             3 errors, 0 warnings\n"
+        )
+    );
+
+    let invalid = "ignored  [invalid]  medium  topic of ignored\n\
+                   later  [invalid]  medium  topic of later\n\
+                   misspelled  [invalid]  medium  topic of misspelled\n";
+    assert_eq!(
+        repo.ok(&["list"]).stdout,
+        format!(
+            "{invalid}r  [hypothesis]  low  a topic\n\
+             rests-on-it  [needs-recheck]  medium  topic of rests-on-it\n"
+        )
+    );
+    assert_eq!(repo.ok(&["list", "--state", "invalid"]).stdout, invalid);
+    // The reason is the finding of the check.
+    for (id, reason) in [
+        ("ignored", ignored),
+        ("later", later),
+        ("misspelled", misspelled),
+    ] {
+        let shown = repo.ok(&["show", id]).stdout;
+        let head = format!("{id} [invalid] confidence: medium\n- {reason}\n\n+++\n");
+        assert!(shown.starts_with(&head), "{shown}");
+    }
+    let shown = repo.ok(&["show", "rests-on-it"]).stdout;
+    assert!(
+        shown.starts_with(
+            "rests-on-it [needs-recheck] confidence: medium\n\
+             - stem 1 (record): record `later` is invalid\n"
+        ),
+        "{shown}"
+    );
+}

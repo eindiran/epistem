@@ -6,13 +6,14 @@ use std::io::Write;
 
 use jiff::civil::Date;
 
+use crate::content;
 use crate::error::Error;
 use crate::git;
 use crate::layout::{AGENTS_FILE, STORE_DIR};
 use crate::provenance::Provenance;
 use crate::record::Confidence;
 use crate::record::Stem;
-use crate::state::{self, State};
+use crate::state::{self, Assessment, State};
 use crate::store::{RecordFile, Store, record_rel_path};
 
 /// The last line of a review that lists anything.
@@ -99,9 +100,8 @@ fn evidence(file: &RecordFile) -> Vec<(usize, Stem)> {
 fn reasons(
     store: &Store,
     files: &[RecordFile],
-    today: Date,
+    assessments: &[Assessment],
 ) -> Result<Vec<(usize, Vec<String>)>, Error> {
-    let assessments = state::assess(store.root(), files, today);
     let named = pointers(store, files)?;
     let cited: Vec<Vec<(usize, Stem)>> = files.iter().map(evidence).collect();
     let mut found = Vec::new();
@@ -167,8 +167,8 @@ fn reasons(
 /// Prints nothing when no record has one.
 pub(crate) fn review(store: &Store, today: Date, out: &mut dyn Write) -> Result<(), Error> {
     let files = store.load()?;
-    let assessments = state::assess(store.root(), &files, today);
-    let found = reasons(store, &files, today)?;
+    let assessments = content::states(store.root(), &files, today)?;
+    let found = reasons(store, &files, &assessments)?;
     if found.is_empty() {
         return Ok(());
     }

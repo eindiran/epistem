@@ -17,7 +17,7 @@ use crate::provenance::Provenance;
 use crate::record::{Scope, Stem};
 use crate::secrets;
 use crate::spelling;
-use crate::state::{self, Cited, Missing};
+use crate::state::{self, Assessment, Cited, Missing};
 use crate::store::RecordFile;
 
 /// Where the checks of the records read the files that stems cite.
@@ -54,6 +54,34 @@ pub(crate) fn check(
     findings.extend(secret_scan(files));
     findings.extend(budget(files));
     Ok(findings)
+}
+
+/// The state of every record of `files`, in their order, as `epistem list` and
+/// `epistem show` give it. A record is invalid when `epistem check` reports a
+/// `record-format` or `stem-field` error in it, including the two that the file alone
+/// does not show: a date that has not happened yet, and a cited file that no commit can
+/// hold.
+pub(crate) fn states(
+    root: &Path,
+    files: &[RecordFile],
+    today: Date,
+) -> Result<Vec<Assessment>, Error> {
+    let mut findings = observations(files, today);
+    findings.extend(assessments(files, today));
+    findings.extend(uncommittable(root, files)?);
+    let errors: Vec<Vec<String>> = files
+        .iter()
+        .map(|file| {
+            let path = file.rel_path();
+            findings
+                .iter()
+                .filter(|finding| finding.location == path)
+                .filter(|finding| matches!(finding.check, Check::RecordFormat | Check::StemField))
+                .map(|finding| finding.message.clone())
+                .collect()
+        })
+        .collect();
+    Ok(state::assess(root, files, &errors, today))
 }
 
 /// The errors that a record would have as `after` and does not have as `before`, which

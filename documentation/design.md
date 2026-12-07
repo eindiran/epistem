@@ -152,7 +152,7 @@ No status is stored. `epistem list` and `epistem show` compute it from the stems
 | `needs-recheck` | A `source` stem no longer matches what it cites or the clone lacks its commit, a stem is past `expires`, or a `record` stem's premise is missing, invalid, or `needs-recheck` |
 | `hypothesis` | The record does not need a recheck and is not grounded |
 | `supported` | The record is grounded and no stem is stale |
-| `invalid` | The file is not a well-formed record |
+| `invalid` | `epistem check` reports a `record-format` or `stem-field` error in the record |
 
 - A record is grounded when it has at least one stem and every record that its `record`
   stems name is grounded. Records that cite only each other, or themselves, never are,
