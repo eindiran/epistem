@@ -13,7 +13,7 @@ records is kept in `AGENTS.md`, and binary evidence is kept in git-annex.
 | --- | --- | --- |
 | git | any current release | every command |
 | git-annex | 10.20261026 or newer | `init`, `artifact add`, `artifact get`, and `check` in a store that has artifacts |
-| Rust | 1.100.0, pinned in `rust-toolchain.toml` | building |
+| Rust | 1.100.1, pinned in `rust-toolchain.toml` | building |
 
 A distribution's git-annex package can be older than the minimum
 (`epistem/annex-distro-packages.md`). A store without artifacts works with it.
@@ -21,7 +21,7 @@ A distribution's git-annex package can be older than the minimum
 ## Install
 
 ```bash
-cargo install epistem --locked
+cargo install epistem
 ```
 
 ## Example

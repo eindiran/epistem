@@ -799,7 +799,7 @@ fn say_what_changed(
     if let Some(observed) = stem.text("observed") {
         let expires = stem
             .text("expires")
-            .map_or_else(String::new, |expires| format!(" and `expires` {expires}"));
+            .map_or_default(|expires| format!(" and `expires` {expires}"));
         say(out, &format!("`observed` is now {observed}{expires}"))?;
     }
     if let Some(today) = assessed {

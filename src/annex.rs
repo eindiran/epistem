@@ -326,6 +326,8 @@ fn located(lines: Vec<Line>) -> Vec<Located> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -408,6 +410,6 @@ mod tests {
     #[test]
     fn output_that_is_not_json_is_an_error() {
         let err = parse_lines("git annex get", "get a.bin ok\n").unwrap_err();
-        assert!(matches!(err, Error::AnnexOutput { .. }), "{err:?}");
+        assert_matches!(err, Error::AnnexOutput { .. });
     }
 }
