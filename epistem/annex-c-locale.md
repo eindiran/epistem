@@ -3,7 +3,7 @@ id = "annex-c-locale"
 topic = "git-annex and file names that are not ASCII under a non-UTF-8 locale"
 confidence = "high"
 assessed = "2026-12-07"
-judged = "aed5ed7ff2205a1c"
+judged = "3edc8a62f1f26544"
 recheck = "Pipe the `run` line of each `command` stem, run from the repository root, to `epistem stem refresh annex-c-locale <n>`. The first needs Docker, the second Linux with git-annex. The claim holds while the cases without `C.UTF-8` print no JSON line and `exit 0` for the accented name."
 
 [[stem]]
@@ -17,22 +17,6 @@ fn child_environment(os: &str) -> &'static [(&'static str, &'static str)] {
         &[]
     }
 }
-'''
-
-[[stem]]
-provenance = "source"
-path = "tests/cli.rs"
-quote = '''
-#[cfg(target_os = "linux")]
-#[test]
-fn an_artifact_with_a_name_that_is_not_ascii_is_added_in_any_locale() {
-    let repo = annexed_store_with_r();
-    let source = repo.base().join("na\u{ef}ve.png");
-    fs::write(&source, b"image bytes").unwrap();
-    for locale in ["C", "POSIX", "en_US.UTF-8"] {
-        let added = repo.epistem_with(
-            &["artifact", "add", source.to_str().unwrap(), "--record", "r"],
-            &[("LC_ALL", locale)],
 '''
 
 [[stem]]
@@ -82,6 +66,22 @@ test an_artifact_with_a_name_that_is_not_ascii_is_added_in_any_locale ... ok
 '''
 observed = "2026-11-14"
 expires = "2026-12-14"
+
+[[stem]]
+provenance = "source"
+path = "tests/cli/artifacts.rs"
+quote = '''
+#[cfg(target_os = "linux")]
+#[test]
+fn an_artifact_with_a_name_that_is_not_ascii_is_added_in_any_locale() {
+    let repo = annexed_store_with_r();
+    let source = repo.base().join("na\u{ef}ve.png");
+    fs::write(&source, b"image bytes").unwrap();
+    for locale in ["C", "POSIX", "en_US.UTF-8"] {
+        let added = repo.epistem_with(
+            &["artifact", "add", source.to_str().unwrap(), "--record", "r"],
+            &[("LC_ALL", locale)],
+'''
 +++
 
 On Linux, when the locale is not UTF-8 (`C`, none set, or a name that is not installed), `git annex add` prints nothing and adds nothing for a file whose name is not ASCII, and exits with 0. Under `C.UTF-8` it adds the file. epistem therefore gives every git-annex process on Linux `LC_ALL=C.UTF-8`, and `epistem artifact add` fails when git-annex reports no file and the file has no key.

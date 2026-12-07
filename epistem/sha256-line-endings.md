@@ -60,7 +60,7 @@ of the bytes. A recorded digest of the bytes as the checkout has them still matc
 stems written before this rule pass where they were written. Only a file that contains a
 carriage return before a newline costs the two git processes.
 
-High: measured with the script on the day recorded, and tests/cli.rs runs the check in a
-repository with core.autocrlf=true. Conversions other than line endings, such as a
-git-lfs filter, are not covered: such a file has the digest of its bytes in the
+High: measured with the script on the day recorded, and tests/cli/check.rs runs the
+check in a repository with core.autocrlf=true. Conversions other than line endings, such
+as a git-lfs filter, are not covered: such a file has the digest of its bytes in the
 checkout.
