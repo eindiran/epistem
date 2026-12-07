@@ -535,7 +535,7 @@ fn is_committed(store: &Store, id: &str) -> Result<bool, Error> {
 /// before the stem was observed is asked about in either case. `committed` is whether a
 /// commit holds the record.
 fn asks_for_judgment(record: &Record, stem: &Stem, committed: bool) -> bool {
-    let observed = stem.text("observed").and_then(date::parse);
+    let observed = stem.date("observed");
     let outdated = record
         .assessed
         .zip(observed)

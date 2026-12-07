@@ -473,7 +473,7 @@ fn assessments(files: &[RecordFile], today: Date) -> Vec<Finding> {
             .stems()
             .iter()
             .enumerate()
-            .filter_map(|(index, stem)| Some((date::parse(stem.text("observed")?)?, index)))
+            .filter_map(|(index, stem)| Some((stem.date("observed")?, index)))
             .filter(|(observed, _)| *observed <= latest)
             .min_by_key(|(observed, index)| (std::cmp::Reverse(*observed), *index));
         if let Some((observed, index)) = newest
@@ -498,8 +498,8 @@ fn observations(files: &[RecordFile], today: Date) -> Vec<Finding> {
     let latest = date::days_after(today, FUTURE_SLACK_DAYS).unwrap_or(today);
     stems(files)
         .filter_map(|(file, label, stem)| {
-            let observed = stem.text("observed")?;
-            (date::parse(observed)? > latest).then(|| {
+            let observed = stem.date("observed")?;
+            (observed > latest).then(|| {
                 Finding::error(
                     Check::StemField,
                     file.rel_path(),

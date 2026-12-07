@@ -6,7 +6,6 @@ use std::io::Write;
 
 use jiff::civil::Date;
 
-use crate::date;
 use crate::edit::{Change, Table, Written};
 use crate::error::Error;
 use crate::record::Confidence;
@@ -29,7 +28,7 @@ pub(crate) fn assess(
         .record
         .stems
         .iter()
-        .filter_map(|stem| stem.text("observed").and_then(date::parse))
+        .filter_map(|stem| stem.date("observed"))
         .fold(today, Date::max);
     let path = record_rel_path(id);
     let mut changes = Vec::new();

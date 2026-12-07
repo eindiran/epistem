@@ -90,6 +90,12 @@ impl Stem {
         }
     }
 
+    /// The date in `field`, such as `observed` or `expires`, or `None` when it is absent
+    /// or not a date.
+    pub(crate) fn date(&self, field: &str) -> Option<Date> {
+        self.text(field).and_then(date::parse)
+    }
+
     /// How messages name the stem at 0-based `index`, such as `stem 2 (source)`.
     pub(crate) fn label(&self, index: usize) -> String {
         stem_label(index + 1, self.provenance)
@@ -676,6 +682,19 @@ Confidence is medium: one board and one run.
             record.stems[1].text("artifact"),
             Some(".artifacts/sleep-current-rev-b/system-off.ppk2")
         );
+    }
+
+    #[test]
+    fn a_stem_gives_its_dates() {
+        // A date written bare, as TOML allows, reads the same as one in quotes.
+        let stem = "[[stem]]\nprovenance = \"command\"\nrun = \"x\"\noutput = \"o\"\nobserved = \"2026-11-01\"\nexpires = 2026-12-01\n";
+        let parsed = parse(&record_with_stems(stem), "r").unwrap();
+        assert_eq!(parsed.issues, []);
+        let stem = &parsed.record.stems[0];
+        assert_eq!(stem.date("observed"), date::parse("2026-11-01"));
+        assert_eq!(stem.date("expires"), date::parse("2026-12-01"));
+        assert_eq!(stem.date("run"), None);
+        assert_eq!(stem.date("assessed"), None);
     }
 
     #[test]
