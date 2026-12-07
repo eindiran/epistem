@@ -12,13 +12,11 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::check::Finding;
 use crate::error::Error;
+use crate::finding::{Check, Finding};
 use crate::git;
 use crate::index::Fences;
 use crate::store::{self, AGENTS_FILE, STORE_DIR};
-
-pub(crate) const DANGLING_POINTER: &str = "dangling-pointer";
 
 /// `epistem/<id>.md`, capturing the id.
 static NAME: LazyLock<Regex> = LazyLock::new(|| {
@@ -113,7 +111,7 @@ pub(crate) fn check(
         for (number, id) in names {
             if reported.insert(id) {
                 findings.push(Finding::warning(
-                    DANGLING_POINTER,
+                    Check::DanglingPointer,
                     path,
                     format!(
                         "line {number} names `{STORE_DIR}/{id}.md`, and the store has no such record: correct the name, or write the record"

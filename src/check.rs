@@ -2,12 +2,10 @@
 //! findings. The checks are listed under "Checks" in `documentation/checks.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::fs;
 use std::path::Path;
 
 use jiff::civil::Date;
-use serde::Serialize;
 
 use crate::annex::{self, Availability};
 use crate::budget::{MAX_RECORD_BYTES, MAX_TOPIC_CHARS};
@@ -15,6 +13,7 @@ use crate::config;
 use crate::date;
 use crate::docs::{self, Exempt};
 use crate::error::Error;
+use crate::finding::{Check, Finding, Severity};
 use crate::git;
 use crate::index;
 use crate::pointers;
@@ -27,88 +26,6 @@ use crate::state::{self, Cited, Missing};
 use crate::store::{
     self, AGENTS_FILE, ARTIFACTS_DIR, RecordFile, STORE_DIR, Store, id_order, record_rel_path,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Severity {
-    Error,
-    Warning,
-}
-
-impl fmt::Display for Severity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Error => "error",
-            Self::Warning => "warning",
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct Finding {
-    pub(crate) severity: Severity,
-    /// A stable name for the check, printed in brackets after the message.
-    pub(crate) check: &'static str,
-    /// The file or directory the finding is about, relative to the repository root.
-    pub(crate) location: String,
-    pub(crate) message: String,
-}
-
-impl Finding {
-    pub(crate) fn error(check: &'static str, location: impl Into<String>, message: String) -> Self {
-        Self {
-            severity: Severity::Error,
-            check,
-            location: location.into(),
-            message,
-        }
-    }
-
-    pub(crate) fn warning(
-        check: &'static str,
-        location: impl Into<String>,
-        message: String,
-    ) -> Self {
-        Self {
-            severity: Severity::Warning,
-            check,
-            location: location.into(),
-            message,
-        }
-    }
-}
-
-impl fmt::Display for Finding {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}: {}: {} [{}]",
-            self.location, self.severity, self.message, self.check
-        )
-    }
-}
-
-// Check names.
-pub(crate) const RECORD_FORMAT: &str = "record-format";
-pub(crate) const RECORD_LOCATION: &str = "record-location";
-pub(crate) const STEM_FIELD: &str = "stem-field";
-pub(crate) const SOURCE_DRIFT: &str = "source-drift";
-pub(crate) const COMMIT_MISSING: &str = "commit-missing";
-pub(crate) const CONTENT_MISSING: &str = "content-missing";
-pub(crate) const PREMISE_MISSING: &str = "premise-missing";
-pub(crate) const STEM_EXPIRED: &str = "stem-expired";
-pub(crate) const SECRET: &str = "secret";
-pub(crate) const BUDGET: &str = "budget";
-pub(crate) const INDEX_BLOCK: &str = "index-block";
-pub(crate) const ANNEX_VERSION: &str = "annex-version";
-pub(crate) const ARTIFACT_BLOB: &str = "artifact-blob";
-pub(crate) const ARTIFACT_KEY: &str = "artifact-key";
-pub(crate) const ARTIFACT_COPIES: &str = "artifact-copies";
-pub(crate) const CONFIDENCE_UNCHANGED: &str = "confidence-unchanged";
-pub(crate) const CONFIDENCE_OUTDATED: &str = "confidence-outdated";
-pub(crate) const ARTIFACT_UNCITED: &str = "artifact-uncited";
-pub(crate) const TEMPORARY_FILE: &str = "temporary-file";
-pub(crate) const DOCUMENT_COPY: &str = "document-copy";
 
 const DEFAULT_BASE: &str = "HEAD";
 
@@ -320,7 +237,7 @@ pub(crate) fn introduced(
                 .into_iter()
                 // New evidence is newer than the judgment by its nature. The command that
                 // records it says to judge the confidence again, which `assess` then dates.
-                .filter(|finding| finding.check != CONFIDENCE_OUTDATED)
+                .filter(|finding| finding.check != Check::ConfidenceOutdated)
                 .filter(|finding| finding.severity == Severity::Error)
                 .collect(),
         )
@@ -452,7 +369,7 @@ fn uncommittable(root: &Path, files: &[RecordFile]) -> Result<Vec<Finding>, Erro
         .filter_map(|(file, label, path)| {
             let reason = reasons.get(path)?.as_ref()?;
             Some(Finding::error(
-                STEM_FIELD,
+                Check::StemField,
                 file.rel_path(),
                 format!("{label}: {reason}"),
             ))
@@ -483,15 +400,15 @@ fn format(files: &[RecordFile]) -> Vec<Finding> {
         match &file.parsed {
             Err(message) => {
                 findings.push(Finding::error(
-                    RECORD_FORMAT,
+                    Check::RecordFormat,
                     file.rel_path(),
                     message.clone(),
                 ));
             }
             Ok(parsed) => findings.extend(parsed.issues.iter().map(|issue| {
                 let check = match issue.scope {
-                    Scope::Record => RECORD_FORMAT,
-                    Scope::Stem => STEM_FIELD,
+                    Scope::Record => Check::RecordFormat,
+                    Scope::Stem => Check::StemField,
                 };
                 Finding::error(check, file.rel_path(), issue.message.clone())
             })),
@@ -526,7 +443,7 @@ fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
                     && fs::symlink_metadata(reading.repo.join(path)).is_ok() =>
             {
                 findings.push(Finding::error(
-                    SOURCE_DRIFT,
+                    Check::SourceDrift,
                     file.rel_path(),
                     format!(
                         "{label}: `{path}` is in the work tree and not in the index: run `git add {path}`"
@@ -548,8 +465,8 @@ fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
             Ok(drift) => drift,
             Err(not_compared) => {
                 let check = match not_compared.missing {
-                    Missing::Commit => COMMIT_MISSING,
-                    Missing::Content => CONTENT_MISSING,
+                    Missing::Commit => Check::CommitMissing,
+                    Missing::Content => Check::ContentMissing,
                 };
                 findings.push(Finding::warning(
                     check,
@@ -566,7 +483,7 @@ fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
         // change nothing: the commit lacks the file's changes.
         if let Some(path) = unstaged_match(reading, stem) {
             findings.push(Finding::error(
-                SOURCE_DRIFT,
+                Check::SourceDrift,
                 file.rel_path(),
                 format!(
                     "{label}: `{path}` matches the stem in the work tree and not in the index: run `git add {path}`"
@@ -576,7 +493,7 @@ fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
         }
         findings.extend(drift.into_iter().map(|drift| {
             Finding::error(
-                SOURCE_DRIFT,
+                Check::SourceDrift,
                 file.rel_path(),
                 format!("{label}: {drift}{hint}"),
             )
@@ -610,7 +527,7 @@ fn premises(files: &[RecordFile], ids: &BTreeSet<&str>) -> Vec<Finding> {
             let id = state::premise(stem)?;
             (!ids.contains(id)).then(|| {
                 Finding::error(
-                    PREMISE_MISSING,
+                    Check::PremiseMissing,
                     file.rel_path(),
                     format!("{label}: record `{id}` does not exist"),
                 )
@@ -626,7 +543,7 @@ fn expiry(files: &[RecordFile], today: Date) -> Vec<Finding> {
             let label = stem.label(number - 1);
             let hint = state::refresh_hint(&file.file_id, number, stem);
             Some(Finding::warning(
-                STEM_EXPIRED,
+                Check::StemExpired,
                 file.rel_path(),
                 format!("{label}: expired on {expires}{hint}"),
             ))
@@ -645,7 +562,7 @@ fn document_copies(files: &[RecordFile]) -> Vec<Finding> {
         })
         .map(|(file, number, stem)| {
             Finding::warning(
-                DOCUMENT_COPY,
+                Check::DocumentCopy,
                 file.rel_path(),
                 format!(
                     "{}: cites a PDF by its URL and holds no copy of it: download the file and run `epistem artifact add <file> --record {} --stem {number}`",
@@ -670,7 +587,7 @@ fn misplaced(store: &Store) -> Result<Vec<Finding>, Error> {
 
 fn misplaced_file(path: String) -> Finding {
     Finding::error(
-        RECORD_LOCATION,
+        Check::RecordLocation,
         path,
         format!("records must be directly in `{STORE_DIR}/`: move the file there or delete it"),
     )
@@ -685,7 +602,7 @@ fn temporary_files(repo: &Store, staged: bool) -> Result<Vec<Finding>, Error> {
             .into_iter()
             .map(|path| {
                 Finding::warning(
-                    TEMPORARY_FILE,
+                    Check::TemporaryFile,
                     path,
                     "a temporary file that an epistem command left behind: delete it".to_owned(),
                 )
@@ -706,7 +623,7 @@ fn temporary_files(repo: &Store, staged: bool) -> Result<Vec<Finding>, Error> {
             let message = format!(
                 "a temporary file that an epistem command left behind is staged: take it out with `git rm --cached {path}` and delete it"
             );
-            Finding::error(TEMPORARY_FILE, path, message)
+            Finding::error(Check::TemporaryFile, path, message)
         })
         .collect())
 }
@@ -726,7 +643,7 @@ fn assessments(files: &[RecordFile], today: Date) -> Vec<Finding> {
         };
         if assessed > latest {
             findings.push(Finding::error(
-                RECORD_FORMAT,
+                Check::RecordFormat,
                 file.rel_path(),
                 format!("`assessed` is {assessed}, more than a day after today ({today})"),
             ));
@@ -745,7 +662,7 @@ fn assessments(files: &[RecordFile], today: Date) -> Vec<Finding> {
         {
             let label = file.stems()[index].label(index);
             findings.push(Finding::error(
-                CONFIDENCE_OUTDATED,
+                Check::ConfidenceOutdated,
                 file.rel_path(),
                 format!(
                     "`assessed` is {assessed}, before {label} was observed on {observed}: judge `confidence` against the stems again, then run `epistem assess {}`",
@@ -765,7 +682,7 @@ fn observations(files: &[RecordFile], today: Date) -> Vec<Finding> {
             let observed = stem.text("observed")?;
             (date::parse(observed)? > latest).then(|| {
                 Finding::error(
-                    STEM_FIELD,
+                    Check::StemField,
                     file.rel_path(),
                     format!(
                         "{label}: `observed` is {observed}, more than a day after today ({today})"
@@ -782,7 +699,7 @@ fn secret_scan(files: &[RecordFile]) -> Vec<Finding> {
         .flat_map(|file| {
             secrets::scan(&file.text).into_iter().map(|hit| {
                 Finding::error(
-                    SECRET,
+                    Check::Secret,
                     file.rel_path(),
                     format!("line {} looks like a secret ({})", hit.line, hit.kind),
                 )
@@ -804,7 +721,7 @@ fn index_size(files: &[RecordFile], max: usize) -> Vec<Finding> {
         return Vec::new();
     }
     vec![Finding::warning(
-        BUDGET,
+        Check::Budget,
         AGENTS_FILE,
         format!(
             "the epistem block is {count} lines, over the limit of {max}: delete or merge records that are no longer needed, or set a higher `index_lines` under `[budget]` in `{STORE_DIR}/{}`",
@@ -818,7 +735,7 @@ fn budget(files: &[RecordFile]) -> Vec<Finding> {
     for file in files {
         if file.size_bytes > MAX_RECORD_BYTES {
             findings.push(Finding::error(
-                BUDGET,
+                Check::Budget,
                 file.rel_path(),
                 format!(
                     "the file is {} bytes, over the limit of {MAX_RECORD_BYTES}",
@@ -832,7 +749,7 @@ fn budget(files: &[RecordFile]) -> Vec<Finding> {
         let topic_chars = record.topic.chars().count();
         if topic_chars > MAX_TOPIC_CHARS {
             findings.push(Finding::error(
-                BUDGET,
+                Check::Budget,
                 file.rel_path(),
                 format!(
                     "`topic` is {topic_chars} characters, over the limit of {MAX_TOPIC_CHARS}: shorten it"
@@ -863,7 +780,7 @@ fn index_block(files: &[RecordFile], agents: &str) -> Vec<Finding> {
         },
         Err(message) => message,
     };
-    vec![Finding::error(INDEX_BLOCK, AGENTS_FILE, message)]
+    vec![Finding::error(Check::IndexBlock, AGENTS_FILE, message)]
 }
 
 /// [`index_block`] for a staged run, where `files` and `agents` are from the index and
@@ -895,7 +812,7 @@ fn staged_index_block(
             let message = format!(
                 "the staged block lists `{id}`, and `{path}` is not staged: run `git add {path}`"
             );
-            Finding::error(INDEX_BLOCK, AGENTS_FILE, message)
+            Finding::error(Check::IndexBlock, AGENTS_FILE, message)
         })
         .collect();
     if !not_staged.is_empty() {
@@ -916,7 +833,11 @@ fn staged_index_block(
             "the index has no epistem block in `{AGENTS_FILE}`, and the block in the work tree matches the staged records: run `git add {holder}`"
         ),
     };
-    Ok(vec![Finding::error(INDEX_BLOCK, AGENTS_FILE, message)])
+    Ok(vec![Finding::error(
+        Check::IndexBlock,
+        AGENTS_FILE,
+        message,
+    )])
 }
 
 struct Citation<'a> {
@@ -970,7 +891,11 @@ fn artifacts(
         )),
     };
     if let Some(message) = unusable {
-        return Ok(vec![Finding::error(ANNEX_VERSION, STORE_DIR, message)]);
+        return Ok(vec![Finding::error(
+            Check::AnnexVersion,
+            STORE_DIR,
+            message,
+        )]);
     }
 
     let has_links = tracked.iter().any(|file| file.mode == git::SYMLINK_MODE);
@@ -1005,12 +930,12 @@ fn artifacts(
         } else {
             continue;
         };
-        findings.push(Finding::error(ARTIFACT_BLOB, &file.path, message));
+        findings.push(Finding::error(Check::ArtifactBlob, &file.path, message));
     }
     for (path, file) in &located {
         if file.copies == 0 {
             findings.push(Finding::warning(
-                ARTIFACT_COPIES,
+                Check::ArtifactCopies,
                 *path,
                 "no repository is known to hold its content".to_owned(),
             ));
@@ -1021,7 +946,7 @@ fn artifacts(
     for path in located.keys() {
         if !cited.iter().any(|citation| citation.path == *path) {
             findings.push(Finding::warning(
-                ARTIFACT_UNCITED,
+                Check::ArtifactUncited,
                 *path,
                 format!(
                     "no stem cites it: write it into one with `epistem artifact add {path} --stem <n>`"
@@ -1052,7 +977,7 @@ fn artifacts(
                 "{label}: `{path}` is not in the store: add the file with `epistem artifact add`"
             ),
         };
-        findings.push(Finding::error(ARTIFACT_KEY, file.rel_path(), message));
+        findings.push(Finding::error(Check::ArtifactKey, file.rel_path(), message));
     }
     Ok(findings)
 }
@@ -1108,7 +1033,7 @@ fn confidence(
         if let Some(judged) = &now.judged {
             if *judged != state::evidence_digest(&now.stems) {
                 findings.push(Finding::error(
-                    CONFIDENCE_UNCHANGED,
+                    Check::ConfidenceUnchanged,
                     path,
                     format!(
                         "its stems changed after `confidence` (`{confidence}`) was judged, since `judged` does not match them: {again}"
@@ -1131,7 +1056,7 @@ fn confidence(
             && stems_differ(&before.record.stems, &now.stems)
         {
             findings.push(Finding::error(
-                CONFIDENCE_UNCHANGED,
+                Check::ConfidenceUnchanged,
                 path,
                 format!(
                     "its stems changed since {rev} while `confidence` (`{confidence}`) and `assessed` did not: {again}"
@@ -1165,7 +1090,11 @@ mod tests {
 
     #[test]
     fn findings_print_location_severity_message_and_check() {
-        let finding = Finding::warning(STEM_EXPIRED, "epistem/r.md", "stem 1: expired".to_owned());
+        let finding = Finding::warning(
+            Check::StemExpired,
+            "epistem/r.md",
+            "stem 1: expired".to_owned(),
+        );
         assert_eq!(
             finding.to_string(),
             "epistem/r.md: warning: stem 1: expired [stem-expired]"
@@ -1592,15 +1521,15 @@ mod tests {
         rewrite(store, &text.replace(&old, &format!("output = \"{to}\"")));
     }
 
-    const NONE: [&str; 0] = [];
+    const NONE: [Check; 0] = [];
 
     /// Runs `epistem assess r` on the day `today`.
     fn assess_on(store: &Store, today: Date) {
         crate::assess::assess(store, "r", None, today, &mut Vec::new()).unwrap();
     }
 
-    /// The check names of the findings of the confidence check against `HEAD`.
-    fn unjudged(store: &Store) -> Vec<&'static str> {
+    /// The checks of the findings of the confidence check against `HEAD`.
+    fn unjudged(store: &Store) -> Vec<Check> {
         let files = store.load().unwrap();
         confidence(store.root(), &files, None, false)
             .unwrap()
@@ -1614,14 +1543,14 @@ mod tests {
         // The commit holds a judgment dated today, written by hand.
         let (_temp, store) = committed(&judged_text("50", "2026-11-14", Some("2026-11-14")));
         change_output(&store, "50", "80");
-        assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED]);
+        assert_eq!(unjudged(&store), [Check::ConfidenceUnchanged]);
         assess_on(&store, TODAY);
         assert_eq!(unjudged(&store), NONE);
 
         // The commit holds what `assess` wrote today, and the stems change after it.
         commit(&store);
         change_output(&store, "80", "90");
-        assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED]);
+        assert_eq!(unjudged(&store), [Check::ConfidenceUnchanged]);
         assess_on(&store, TODAY);
         assert_eq!(unjudged(&store), NONE);
     }
@@ -1632,14 +1561,14 @@ mod tests {
         // What `assess` wrote for the stems it judged says nothing about other stems.
         assess_on(&store, TODAY);
         change_output(&store, "50", "80");
-        assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED]);
+        assert_eq!(unjudged(&store), [Check::ConfidenceUnchanged]);
         // The same after a commit, and after an assessment that a change follows.
         commit(&store);
         change_output(&store, "80", "90");
-        assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED]);
+        assert_eq!(unjudged(&store), [Check::ConfidenceUnchanged]);
         assess_on(&store, TODAY);
         change_output(&store, "90", "95");
-        assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED]);
+        assert_eq!(unjudged(&store), [Check::ConfidenceUnchanged]);
     }
 
     #[test]
@@ -1651,7 +1580,7 @@ mod tests {
             assess_on(&store, TODAY);
             assert_eq!(unjudged(&store), NONE, "{base:?}");
             change_output(&store, "50", "80");
-            assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED], "{base:?}");
+            assert_eq!(unjudged(&store), [Check::ConfidenceUnchanged], "{base:?}");
             assess_on(&store, TODAY);
             assert_eq!(unjudged(&store), NONE, "{base:?}");
         }
@@ -1682,7 +1611,7 @@ mod tests {
         for base in [Some("2026-11-01"), None] {
             let (_temp, store) = committed(&judged_text("50", "2026-11-01", base));
             rewrite(&store, &judged_text("80", "2026-11-01", base));
-            assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED], "{base:?}");
+            assert_eq!(unjudged(&store), [Check::ConfidenceUnchanged], "{base:?}");
             // A later date, written by hand or by `assess`, is a judgment.
             rewrite(&store, &judged_text("80", "2026-11-01", Some("2026-11-14")));
             assert_eq!(unjudged(&store), NONE, "{base:?}");
@@ -1736,36 +1665,5 @@ mod tests {
         let changed = stems(&command("80", "2026-11-14", "2026-12-14"));
         assert!(!stems_differ(&recorded, &rechecked));
         assert!(stems_differ(&recorded, &changed));
-    }
-
-    #[test]
-    fn the_docs_list_the_checks_that_the_code_names() {
-        // A check name is a string constant that its module shares with the crate.
-        let sources = [
-            include_str!("check.rs"),
-            include_str!("docs.rs"),
-            include_str!("pointers.rs"),
-        ];
-        let mut named: Vec<&str> = sources
-            .iter()
-            .flat_map(|source| source.lines())
-            .filter_map(|line| {
-                let (_, value) = line
-                    .strip_prefix("pub(crate) const ")?
-                    .split_once(": &str = \"")?;
-                value.strip_suffix("\";")
-            })
-            .collect();
-        let mut listed: Vec<&str> = include_str!("../documentation/checks.md")
-            .lines()
-            .skip_while(|line| *line != "| Name | Reports | Result |")
-            .skip(2)
-            .take_while(|line| line.starts_with('|'))
-            .filter_map(|row| Some(row.strip_prefix("| `")?.split_once('`')?.0))
-            .collect();
-        named.sort_unstable();
-        listed.sort_unstable();
-        assert_eq!(listed, named);
-        assert!(named.contains(&SOURCE_DRIFT), "{named:?}");
     }
 }

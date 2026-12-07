@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use crate::check::{Finding, Severity};
 use crate::docs::{DOC_SIZE, Exempt};
+use crate::finding::{Finding, Severity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Format {
@@ -98,12 +98,20 @@ pub(crate) fn stop_hook_active(input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check::{BUDGET, STEM_EXPIRED};
+    use crate::finding::Check;
 
     fn findings() -> Vec<Finding> {
         vec![
-            Finding::error(BUDGET, "epistem/a.md", "the file is \"big\"".to_owned()),
-            Finding::warning(STEM_EXPIRED, "epistem/b.md", "stem 1: expired".to_owned()),
+            Finding::error(
+                Check::Budget,
+                "epistem/a.md",
+                "the file is \"big\"".to_owned(),
+            ),
+            Finding::warning(
+                Check::StemExpired,
+                "epistem/b.md",
+                "stem 1: expired".to_owned(),
+            ),
         ]
     }
 
@@ -149,7 +157,7 @@ mod tests {
     fn exempt_files_are_counted_in_the_text_and_listed_in_the_json() {
         let exempt = [Exempt {
             path: "docs/bring-up.md".to_owned(),
-            check: DOC_SIZE,
+            check: Check::DocSize,
             lines: 494,
             reason: "one procedure".to_owned(),
         }];

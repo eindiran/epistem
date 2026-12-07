@@ -14,6 +14,7 @@ mod date;
 mod docs;
 mod edit;
 mod error;
+mod finding;
 mod git;
 mod hook;
 mod index;

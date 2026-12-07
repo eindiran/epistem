@@ -12,22 +12,22 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::budget::{MAX_DOC_LINES, MAX_EXEMPT_DOCS, MAX_EXEMPT_DOCS_ONE_IN, MAX_README_LINES};
-use crate::check::Finding;
 use crate::error::Error;
+use crate::finding::{Check, Finding};
 use crate::git;
 use crate::index::Fences;
 use crate::store::{AGENTS_FILE, STORE_DIR};
 
 // Check names.
-pub(crate) const DOC_SIZE: &str = "doc-size";
-pub(crate) const IGNORE_TAG: &str = "ignore-tag";
+/// The name of the check, for the messages that spell it.
+pub(crate) const DOC_SIZE: &str = Check::DocSize.name();
 
 /// A file that an `epistem:ignore` tag exempts from a check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Exempt {
     /// Relative to the repository root.
     pub(crate) path: String,
-    pub(crate) check: &'static str,
+    pub(crate) check: Check,
     pub(crate) lines: usize,
     pub(crate) reason: String,
 }
@@ -188,12 +188,12 @@ pub(crate) fn check(
         checked.findings.extend(
             problems
                 .into_iter()
-                .map(|problem| Finding::error(IGNORE_TAG, path.as_str(), problem)),
+                .map(|problem| Finding::error(Check::IgnoreTag, path.as_str(), problem)),
         );
         if let Some(reason) = reason {
             checked.exempt.push(Exempt {
                 path: path.clone(),
-                check: DOC_SIZE,
+                check: Check::DocSize,
                 lines,
                 reason: reason.to_owned(),
             });
@@ -234,7 +234,7 @@ pub(crate) fn check(
                     .moved_from
                     .map_or_default(|old| format!(" as `{old}`"));
                 Finding::error(
-                    DOC_SIZE,
+                    Check::DocSize,
                     path.as_str(),
                     format!(
                         "{lines} lines, {over}, up from {}{was} at {}: {ADVICE}",
@@ -247,7 +247,7 @@ pub(crate) fn check(
                     .moved_from
                     .map_or_default(|old| format!(", where it was `{old}`"));
                 Finding::warning(
-                    DOC_SIZE,
+                    Check::DocSize,
                     path.as_str(),
                     format!(
                         "{lines} lines, {over}. It did not grow since {}{was}, and adding to it is an error: {ADVICE}",
@@ -256,7 +256,7 @@ pub(crate) fn check(
                 )
             }
             None => Finding::error(
-                DOC_SIZE,
+                Check::DocSize,
                 path.as_str(),
                 format!("a new file of {lines} lines, {over}: {ADVICE}"),
             ),
@@ -265,7 +265,7 @@ pub(crate) fn check(
     let exempt = checked.exempt.len();
     if too_many(exempt, read) {
         checked.findings.push(Finding::warning(
-            IGNORE_TAG,
+            Check::IgnoreTag,
             ".",
             format!(
                 "{exempt} of {read} docs carry an `{TAG} {DOC_SIZE}` tag, which is for a procedure or reference that has to be read whole: read each reason again, and take the tag off a doc that can be cut"
