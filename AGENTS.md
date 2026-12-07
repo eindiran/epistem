@@ -57,6 +57,7 @@ on what it covers.
 - `epistem/live-run-same-day-judgment.md`: why assess records a digest of the stems it judged
 - `epistem/live-run-shared-documents.md`: why a stem may cite an artifact that another record stores
 - `epistem/live-run-store-size.md`: how many records a first pass over a repository's docs produced
+- `epistem/master-requires-ci.md`: the ruleset on master that requires the CI check
 - `epistem/pre-commit-hook-order.md`: the order of `git annex init` and `pre-commit install`
 - `epistem/pre-commit-try-repo.md`: whether the pre-commit framework can build and run the epistem-check hook
 - `epistem/stop-hook-live-runs.md`: what Claude Code did with the check as its Stop hook

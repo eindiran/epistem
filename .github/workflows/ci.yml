@@ -23,6 +23,8 @@ env:
   PRE_COMMIT_VERSION: 4.7.0
 
 jobs:
+  # The ruleset on master requires this job by name
+  # (epistem/master-requires-ci.md).
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
