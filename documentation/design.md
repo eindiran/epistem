@@ -1,6 +1,6 @@
 # epistem design
 
-The contract of `epistem` 0.1.0: the record format and the limits. What `epistem check`
+The contract of `epistem` 0.2.0: the record format and the limits. What `epistem check`
 reports is in [checks.md](checks.md), `epistem <command> --help` is the command
 reference, and [hooks.md](hooks.md) covers hooks and CI. The findings behind the choices
 are records in `epistem/`.
