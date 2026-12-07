@@ -563,6 +563,7 @@ pub(crate) fn stays_inside(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provenance::testing::required_fields;
 
     const SHA: &str = "72ace137e39018f25a67e0290da3ec8f2319a75b1aea7cb9812c1128e0591942";
     const COMMIT: &str = "93222dc0b1a2c3d4e5f60718293a4b5c6d7e8f90";
@@ -619,7 +620,7 @@ Confidence is medium: one board and one run.
 
     /// A record with one stem of `provenance` that has every required field except `omit`.
     fn record_with_stem(provenance: Provenance, omit: Option<&str>) -> String {
-        let mut names = provenance.required().to_vec();
+        let mut names = required_fields(provenance).to_vec();
         if provenance == Provenance::Source {
             names.push("quote");
         }
@@ -697,15 +698,18 @@ Confidence is medium: one board and one run.
     #[test]
     fn each_missing_required_field_is_reported() {
         for provenance in Provenance::ALL {
-            for field in provenance.required() {
+            for field in required_fields(provenance) {
                 let found = messages(&record_with_stem(provenance, Some(field)), "r");
-                let expected = match provenance.in_place_of(field) {
-                    Some((stand_in, purpose)) => {
-                        format!(
-                            "stem 1 ({provenance}): missing `{field}`, or `{stand_in}` {purpose}"
-                        )
+                let expected = match (provenance, *field) {
+                    (Provenance::Source, "path") => {
+                        "stem 1 (source): missing `path`, or `rev` for a quote of a commit's message"
+                            .to_owned()
                     }
-                    None => format!("stem 1 ({provenance}): missing required field `{field}`"),
+                    (Provenance::Document, "quote") => {
+                        "stem 1 (document): missing `quote`, or `reading` for what was read from a figure"
+                            .to_owned()
+                    }
+                    _ => format!("stem 1 ({provenance}): missing required field `{field}`"),
                 };
                 assert_eq!(found, [expected], "{provenance} without {field}");
             }

@@ -61,7 +61,7 @@ fn require_store(store: &Store) -> Result<(), Error> {
     }
     if !annex::dotfiles_enabled(root)? {
         return Err(invalid(
-            "annex.dotfiles is not set, so git-annex would add the file to git as an ordinary blob: run `epistem init`"
+            "annex.dotfiles is not set to true, so git-annex would add the file to git as an ordinary blob: run `epistem init`"
                 .to_owned(),
         ));
     }
