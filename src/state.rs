@@ -49,10 +49,81 @@ pub(crate) struct Assessment {
     pub(crate) reasons: Vec<String>,
 }
 
-/// Collapses runs of whitespace, so that reindenting or rewrapping a file does not break
-/// a quote of it.
+/// Collapses runs of whitespace, so that reindenting a file does not break a quote of it.
 pub(crate) fn normalize(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// How a quote is compared with the text it was taken from. Runs of whitespace count as
+/// one space either way. The reasons are in `epistem/quote-comparison.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Comparison {
+    /// The quote is whole lines of the text, with nothing else on its first and last
+    /// line. Text added to a quoted line changes what the line says.
+    Lines,
+    /// The quote is whole words of the text, wherever the lines break. Prose is wrapped
+    /// again without a change to what it says, and a quote of part of a line is allowed
+    /// where the text cannot change.
+    Words,
+}
+
+/// The files that hold prose, by the extension of `path`.
+fn is_prose(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("txt")
+    })
+}
+
+fn is_word(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+/// Whether a break between two neighboring characters would be inside a word.
+fn inside_a_word(left: Option<char>, right: Option<char>) -> bool {
+    left.zip(right)
+        .is_some_and(|(left, right)| is_word(left) && is_word(right))
+}
+
+/// How many times `quote` is in `text` under `comparison`.
+pub(crate) fn occurrences(text: &str, quote: &str, comparison: Comparison) -> usize {
+    match comparison {
+        Comparison::Lines => {
+            let lines = |text: &str| -> Vec<String> {
+                text.lines()
+                    .map(normalize)
+                    .filter(|line| !line.is_empty())
+                    .collect()
+            };
+            let (have, want) = (lines(text), lines(quote));
+            if want.is_empty() {
+                return 0;
+            }
+            have.windows(want.len())
+                .filter(|window| *window == want)
+                .count()
+        }
+        Comparison::Words => {
+            let (have, want) = (normalize(text), normalize(quote));
+            if want.is_empty() {
+                return 0;
+            }
+            let mut count = 0;
+            let mut from = 0;
+            while let Some(found) = have[from..].find(&want) {
+                let start = from + found;
+                let end = start + want.len();
+                let cut_before =
+                    inside_a_word(have[..start].chars().next_back(), want.chars().next());
+                let cut_after = inside_a_word(want.chars().next_back(), have[end..].chars().next());
+                if !cut_before && !cut_after {
+                    count += 1;
+                }
+                // The next match may overlap this one.
+                from = start + have[start..].chars().next().map_or(1, char::len_utf8);
+            }
+            count
+        }
+    }
 }
 
 /// The SHA-256 digest of `bytes` as lowercase hexadecimal.
@@ -161,6 +232,16 @@ impl<'a> Cited<'a> {
         }
     }
 
+    /// How a quote of what is cited is compared with it. A file that can change is
+    /// quoted in whole lines, unless it holds prose. What a commit holds cannot change,
+    /// so part of a line may be quoted from it.
+    pub(crate) fn comparison(self) -> Comparison {
+        match self {
+            Self::File(path) if !is_prose(path) => Comparison::Lines,
+            Self::File(_) | Self::FileAt { .. } | Self::Message(_) => Comparison::Words,
+        }
+    }
+
     /// The cited bytes. A path without a commit is read under `files`, which is the work
     /// tree or a copy of the index. Commits are read from the repository at `repo`.
     pub(crate) fn read(self, files: &Path, repo: &Path) -> Result<Vec<u8>, Unreadable> {
@@ -221,12 +302,18 @@ pub(crate) fn source_drift(files: &Path, repo: &Path, stem: &Stem) -> Result<Vec
         Err(unreadable) => return Ok(vec![unreadable.message]),
     };
     let name = cited.name();
-    let text = normalize(&String::from_utf8_lossy(&bytes));
+    let read = String::from_utf8_lossy(&bytes);
+    let text = normalize(&read);
     let mut drift = Vec::new();
     if let Some(quote) = stem.text("quote")
-        && !text.contains(&normalize(quote))
+        && occurrences(&read, quote, cited.comparison()) == 0
     {
-        drift.push(format!("the quote is not in {name}"));
+        // Still there as words, so a quoted line has gained or lost text.
+        drift.push(if occurrences(&read, quote, Comparison::Words) == 0 {
+            format!("the quote is not in {name}")
+        } else {
+            format!("the quote is not whole lines of {name}")
+        });
     }
     if let Some(absent) = stem.text("absent")
         && text.contains(&normalize(absent))
@@ -527,6 +614,98 @@ mod tests {
             .into_iter()
             .map(|assessment| assessment.state)
             .collect()
+    }
+
+    #[test]
+    fn a_quote_of_code_is_whole_lines_of_it() {
+        // The text, the quote, and how many times the quote is in the text.
+        let cases = [
+            ("MAX_BATCH = 50\n", "MAX_BATCH = 50", 1),
+            // Indentation, runs of blanks, and the line ending are not part of a line.
+            ("\t  MAX_BATCH  =  50  \r\n", "MAX_BATCH = 50", 1),
+            ("limits = {\n    MAX_BATCH = 50\n}\n", "MAX_BATCH = 50", 1),
+            // A value that grew, a name that grew, and text added to the line.
+            ("MAX_BATCH = 500\n", "MAX_BATCH = 50", 0),
+            ("OLD_MAX_BATCH = 50\n", "MAX_BATCH = 50", 0),
+            ("MAX_BATCH = 50 if FAST else 5\n", "MAX_BATCH = 50", 0),
+            // Between two quoted lines an empty line is no change, and another line is.
+            ("a = 1\n\nb = 2\n", "a = 1\nb = 2\n", 1),
+            ("a = 1\nc = 3\nb = 2\n", "a = 1\nb = 2\n", 0),
+            // The same line in two places.
+            ("retries: 3\n[upload]\nretries: 3\n", "retries: 3", 2),
+            ("aa\naa\naa\n", "aa\naa\n", 2),
+        ];
+        for (text, quote, expected) in cases {
+            assert_eq!(
+                occurrences(text, quote, Comparison::Lines),
+                expected,
+                "{quote:?} in {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quote_of_prose_is_whole_words_of_it() {
+        let cases = [
+            // The lines of prose break anywhere.
+            ("The limit is 50 jobs\nper batch.\n", "50 jobs per batch", 1),
+            ("The limit is 50\njobs.\n", "The limit is 50 jobs.", 1),
+            // A match must not start or end inside a word or a number.
+            ("The limit is 500 jobs.\n", "limit is 50", 0),
+            ("The unlimited mode.\n", "limited mode", 0),
+            ("A limit (the limit).\n", "limit", 2),
+            ("Un café, deux cafés.\n", "café", 1),
+            ("aa aa aa\n", "aa aa", 2),
+        ];
+        for (text, quote, expected) in cases {
+            assert_eq!(
+                occurrences(text, quote, Comparison::Words),
+                expected,
+                "{quote:?} in {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_cited_decides_how_its_quote_is_compared() {
+        for code in ["src/limits.py", "Makefile", "docs/page.html", ".md/notes"] {
+            assert_eq!(Cited::File(code).comparison(), Comparison::Lines, "{code}");
+        }
+        for prose in ["README.md", "notes/list.TXT"] {
+            assert_eq!(
+                Cited::File(prose).comparison(),
+                Comparison::Words,
+                "{prose}"
+            );
+        }
+        // Part of a line can be quoted from a commit, which cannot change.
+        let pinned = Cited::FileAt {
+            rev: "0123abc",
+            path: "src/limits.py",
+        };
+        assert_eq!(pinned.comparison(), Comparison::Words);
+        assert_eq!(Cited::Message("0123abc").comparison(), Comparison::Words);
+    }
+
+    #[test]
+    fn a_line_that_gained_text_is_told_apart_from_a_quote_that_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        let file = record("r", &source_stem("src/limits.py", "MAX_BATCH = 50"));
+        let stem = &file.stems()[0];
+        let drift = |code: &str| {
+            fs::write(dir.path().join("src/limits.py"), code).unwrap();
+            source_drift(dir.path(), dir.path(), stem).unwrap()
+        };
+        assert_eq!(drift("MAX_BATCH = 50\n"), Vec::<String>::new());
+        assert_eq!(
+            drift("MAX_BATCH = 50 if FAST else 5\n"),
+            ["the quote is not whole lines of `src/limits.py`"]
+        );
+        assert_eq!(
+            drift("MAX_BATCH = 500\n"),
+            ["the quote is not in `src/limits.py`"]
+        );
     }
 
     #[test]

@@ -196,9 +196,9 @@ configured:
 
 ## CI
 
-`confidence-unchanged` compares stems with `HEAD` by default, which in CI is the commit
-under test, so it finds nothing there. Pass the branch point, with the repository's
-default branch in place of `<branch>`:
+For a record without `judged`, `confidence-unchanged` compares stems with `HEAD` by
+default, which in CI is the commit under test, so it finds nothing there. Pass the
+branch point, with the repository's default branch in place of `<branch>`:
 
 ```bash
 epistem check --strict --base "$(git merge-base origin/<branch> HEAD)"

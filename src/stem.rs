@@ -222,6 +222,23 @@ fn pin_commit(store: &Store, fields: &mut BTreeMap<String, String>) -> Result<()
     Ok(())
 }
 
+/// A line for the writer when `quote` is in the file it was taken from more than once.
+/// Such a stem still matches after the place it was taken from has changed.
+fn repeated_quote(store: &Store, cited: Cited, quote: &str) -> Result<Option<String>, Error> {
+    if !matches!(cited, Cited::File(_)) {
+        return Ok(None);
+    }
+    let bytes = read_cited(store, cited)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let count = state::occurrences(&text, quote, cited.comparison());
+    Ok((count > 1).then(|| {
+        format!(
+            "The quote is in {} {count} times: quote more lines, so that the stem names one place.",
+            cited.name()
+        )
+    }))
+}
+
 /// Fills in what the writer left to the command: the quote from `lines`, the digest for
 /// `sha256=auto`, and the dates the provenance requires.
 fn complete_fields(
@@ -387,9 +404,13 @@ pub(crate) fn add(
         )
         .map_err(Error::Output)?;
     }
-    if before.record.confidence.is_some()
-        && asks_for_judgment(store, id, parsed.record.assessed, stem)?
+    if let Some(quote) = stem.text("quote")
+        && let Some(cited) = Cited::of(stem)
+        && let Some(note) = repeated_quote(store, cited, quote)?
     {
+        writeln!(out, "{note}").map_err(Error::Output)?;
+    }
+    if before.record.confidence.is_some() && asks_for_judgment(store, id, &parsed.record, stem)? {
         writeln!(out, "{}", judge_again(id)).map_err(Error::Output)?;
     }
     Ok(())
@@ -450,28 +471,47 @@ pub(crate) fn remove(
             ),
         )?;
     }
-    if before.record.confidence.is_some() && git::file_at(store.root(), "HEAD", &path)?.is_some() {
+    if before.record.confidence.is_some()
+        && (before.record.judged.is_some() || is_committed(store, id)?)
+    {
         say(out, &judge_again(id))?;
     }
     Ok(())
 }
 
-/// Whether `epistem check` asks for the confidence of the record `id` to be judged again
-/// now that `stem` was added to it or holds other evidence. It compares the stems with
-/// the record at `HEAD`, so a record that no commit holds yet is not asked about: its
-/// confidence was given with the record. A judgment dated `assessed`, before the stem
-/// was observed, is asked about in either case.
-fn asks_for_judgment(
-    store: &Store,
-    id: &str,
-    assessed: Option<Date>,
-    stem: &Stem,
-) -> Result<bool, Error> {
+/// Whether a commit holds the record `id`, so that `epistem check` compares its stems
+/// with that commit's.
+fn is_committed(store: &Store, id: &str) -> Result<bool, Error> {
+    Ok(git::file_at(store.root(), "HEAD", &record_rel_path(id))?.is_some())
+}
+
+/// Whether the judgment of `record` covers its stems as they are: the digest that
+/// `epistem assess` wrote matches them, or, in a record without one, they are the stems
+/// that `HEAD` holds. A record that no commit holds was given its confidence with its
+/// stems.
+fn judgment_covers(store: &Store, id: &str, record: &Record) -> Result<bool, Error> {
+    if let Some(judged) = &record.judged {
+        return Ok(*judged == state::evidence_digest(&record.stems));
+    }
+    let Some(text) = git::file_at(store.root(), "HEAD", &record_rel_path(id))? else {
+        return Ok(true);
+    };
+    Ok(record::parse(&text, id)
+        .is_ok_and(|head| state::evidence(&head.record.stems) == state::evidence(&record.stems)))
+}
+
+/// Whether `epistem check` asks for the confidence of `record` to be judged again now
+/// that its evidence changed: `stem` was added to it or holds other evidence. A digest in
+/// `judged` no longer matches. Without one the stems are compared with the record at
+/// `HEAD`, so a record that no commit holds yet is not asked about. A judgment dated
+/// before the stem was observed is asked about in either case.
+fn asks_for_judgment(store: &Store, id: &str, record: &Record, stem: &Stem) -> Result<bool, Error> {
     let observed = stem.text("observed").and_then(date::parse);
-    let outdated = assessed
+    let outdated = record
+        .assessed
         .zip(observed)
         .is_some_and(|(assessed, observed)| assessed < observed);
-    Ok(outdated || git::file_at(store.root(), "HEAD", &record_rel_path(id))?.is_some())
+    Ok(outdated || record.judged.is_some() || is_committed(store, id)?)
 }
 
 /// `text` with each Markdown link `[label](target)` replaced by its label.
@@ -736,10 +776,19 @@ fn recheck_source(
                 say(out, &line)?;
             }
             say_if_only_links_differ(out, label, old, &new)?;
+        }
+        if let Some(note) = repeated_quote(store, cited, &new)? {
+            say(out, &note)?;
+        }
+        if !confirmed {
             fields.push(("quote", new));
         }
-        if stem.text("sha256").is_some() {
-            fields.push(("sha256", digest()?));
+        let mut confirmed = confirmed;
+        if let Some(recorded) = stem.text("sha256") {
+            let actual = digest()?;
+            // The file changed outside the quoted lines.
+            confirmed = confirmed && actual.eq_ignore_ascii_case(recorded);
+            fields.push(("sha256", actual));
         }
         return Ok(Some(Found { fields, confirmed }));
     }
@@ -824,7 +873,8 @@ fn say_what_changed(
 /// Rechecks one stem of a record against what is true now: a `command` stem against the
 /// output on `input`, a `source` stem against its file or the `lines` to quote again.
 /// Evidence that still holds gets today's date, and so does `assessed` when the record has
-/// it, since the same evidence supports the same judgment.
+/// it and its judgment covers the stems, since the same evidence supports the same
+/// judgment.
 ///
 /// Returns whether the record now matches what was found.
 pub(crate) fn refresh(
@@ -890,7 +940,10 @@ pub(crate) fn refresh(
     };
 
     fields.extend(redate(stem, today));
-    let reassessed = confirmed && record.assessed.is_some();
+    // The same evidence supports the same judgment, when the judgment was of these stems.
+    // After another stem changed, the writer has to judge again, and a new date would
+    // hide that.
+    let reassessed = confirmed && record.assessed.is_some() && judgment_covers(store, id, record)?;
     let mut changes: Vec<Change> = fields
         .iter()
         .map(|(name, text)| Change::stem_text(number, name, text))
@@ -933,7 +986,7 @@ pub(crate) fn refresh(
     say_what_changed(out, id, refreshed, reassessed.then_some(today), confirmed)?;
     if !confirmed
         && record.confidence.is_some()
-        && asks_for_judgment(store, id, parsed.record.assessed, refreshed)?
+        && asks_for_judgment(store, id, &parsed.record, refreshed)?
     {
         say(out, &judge_again(id))?;
     }

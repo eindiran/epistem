@@ -41,6 +41,10 @@ const GIT_LOCAL_ENV: [&str; 15] = [
     "GIT_COMMON_DIR",
 ];
 
+/// Settings in a user's git configuration that change what `git grep` prints.
+const GREP_CONFIG: &str =
+    "[color]\n\tui = always\n\tgrep = always\n[grep]\n\tlineNumber = true\n\tcolumn = true\n";
+
 /// What a finished `epistem` run printed and how it exited.
 #[derive(Debug)]
 struct Run {
@@ -102,6 +106,14 @@ impl Repo {
 
     fn base(&self) -> PathBuf {
         self.temp.path().canonicalize().unwrap()
+    }
+
+    /// Adds `settings` to the git configuration that stands in for the user's.
+    fn user_config(&self, settings: &str) {
+        let path = self.base().join("gitconfig");
+        let mut config = fs::read_to_string(&path).unwrap();
+        config.push_str(settings);
+        fs::write(path, config).unwrap();
     }
 
     fn isolate(&self, command: &mut Command) {
@@ -2834,6 +2846,198 @@ fn store_with_r() -> Repo {
     repo
 }
 
+#[test]
+fn text_added_to_a_quoted_line_of_code_is_drift_and_prose_can_be_wrapped_again() {
+    let repo = store_with_r();
+    repo.write("src/limits.py", "MAX_BATCH = 50\n");
+    repo.write(
+        "docs/limits.md",
+        "A batch holds at most 50 jobs,\nand a window is 10 seconds.\n",
+    );
+    repo.git(&["add", "src", "docs"]);
+    repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=src/limits.py",
+        "lines=1",
+    ]);
+    repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=docs/limits.md",
+        "lines=1-2",
+    ]);
+    let clean = "0 errors, 0 warnings\n";
+    assert_eq!(repo.ok(&["check"]).stdout, clean);
+
+    // Indentation in the code and other line breaks in the prose change nothing.
+    repo.write("src/limits.py", "if True:\n    MAX_BATCH = 50\n");
+    repo.write(
+        "docs/limits.md",
+        "A batch holds at most\n50 jobs, and a window is\n10 seconds.\n",
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, clean);
+
+    let drift = |stem: usize, path: &str, what: &str| {
+        format!(
+            "epistem/r.md: error: stem {stem} (source): the quote is {what} `{path}`: quote the file again with `epistem stem refresh r {stem} lines=<n>-<m>` [source-drift]\n1 error, 0 warnings\n"
+        )
+    };
+    let code = [
+        ("MAX_BATCH = 50 if FAST else 5\n", "not whole lines of"),
+        ("MAX_BATCH = 500\n", "not in"),
+        ("OLD_MAX_BATCH = 50\n", "not in"),
+    ];
+    for (text, what) in code {
+        repo.write("src/limits.py", text);
+        let run = repo.epistem(&["check"]);
+        assert_eq!(run.code, 1, "{text:?}: {run:?}");
+        assert_eq!(run.stdout, drift(1, "src/limits.py", what), "{text:?}");
+    }
+    repo.write("src/limits.py", "MAX_BATCH = 50\n");
+
+    // In the prose a number that grew is drift as well.
+    repo.write(
+        "docs/limits.md",
+        "A batch holds at most 500 jobs,\nand a window is 10 seconds.\n",
+    );
+    let run = repo.epistem(&["check"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(run.stdout, drift(2, "docs/limits.md", "not in"));
+}
+
+#[test]
+fn a_quote_that_is_in_its_file_twice_is_pointed_out() {
+    let repo = store_with_r();
+    repo.write(
+        "config.ini",
+        "[download]\nretries = 3\n[upload]\nretries = 3\n",
+    );
+    repo.git(&["add", "config.ini"]);
+    let twice = repo.ok(&["stem", "add", "r", "source", "path=config.ini", "lines=2"]);
+    assert_eq!(
+        twice.stdout,
+        "added stem 1 (source) to epistem/r.md\n\
+         The quote is in `config.ini` 2 times: quote more lines, so that the stem names one place.\n"
+    );
+    // With the line above it the quote names one place.
+    let once = repo.ok(&["stem", "refresh", "r", "1", "lines=1-2"]);
+    assert!(!once.stdout.contains("times"), "{once:?}");
+    let record = repo.read("epistem/r.md");
+    assert!(
+        record.contains("quote = '''\n[download]\nretries = 3\n'''"),
+        "{record}"
+    );
+}
+
+const JUDGE_AGAIN: &str = "Judge the confidence against the stems, then run `epistem assess r`, with `--confidence <level>` when the value changes.\n";
+
+#[test]
+fn a_judgment_does_not_cover_a_stem_added_after_it() {
+    // No commit holds the record, so only its digest says which stems were judged.
+    let repo = store_with_r();
+    repo.ok(&["stem", "add", "r", "command", "run=x", "output=a"]);
+    repo.ok(&["assess", "r"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    let added = repo.ok(&["stem", "add", "r", "command", "run=y", "output=b"]);
+    assert_eq!(
+        added.stdout,
+        format!("added stem 2 (command) to epistem/r.md\n{JUDGE_AGAIN}")
+    );
+    let unjudged = repo.epistem(&["check"]);
+    assert_eq!(unjudged.code, 1, "{unjudged:?}");
+    assert_eq!(
+        unjudged.stdout,
+        "epistem/r.md: error: its stems changed after `confidence` (`low`) was judged, since `judged` does not match them: judge the confidence against the stems again, then run `epistem assess r`, with `--confidence <level>` when the value changes [confidence-unchanged]\n\
+         1 error, 0 warnings\n"
+    );
+    // A stem that is taken out again leaves the stems that were judged.
+    repo.ok(&["stem", "remove", "r", "2"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    repo.ok(&["stem", "add", "r", "command", "run=y", "output=b"]);
+    repo.ok(&["assess", "r"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn a_recheck_of_one_stem_does_not_date_a_judgment_that_another_stem_follows() {
+    let mut repo = store_with_r();
+    repo.today = "2026-11-01".to_owned();
+    repo.ok(&["stem", "add", "r", "command", "run=x", "output=a"]);
+    repo.ok(&["assess", "r"]);
+    repo.commit_all("a judged record");
+    repo.today = TODAY.to_owned();
+    repo.ok(&["stem", "add", "r", "command", "run=y", "output=b"]);
+    let both = ["confidence-outdated", "confidence-unchanged"];
+    assert_eq!(repo.epistem(&["check"]).checks(), both);
+
+    // Stem 1 holds what it held when the record was judged. Stem 2 was never judged.
+    let confirmed = repo.epistem_fed(&repo.root, &["stem", "refresh", "r", "1"], "a\n");
+    assert_eq!(confirmed.code, 0, "{confirmed:?}");
+    assert_eq!(
+        confirmed.stdout,
+        "stem 1 (command): the output is the same as recorded\n\
+         `observed` is now 2026-11-14 and `expires` 2026-12-14\n"
+    );
+    assert!(
+        repo.read("epistem/r.md")
+            .contains("assessed = \"2026-11-01\"\n")
+    );
+    assert_eq!(repo.epistem(&["check"]).checks(), both);
+
+    repo.ok(&["assess", "r"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+    // Now the judgment covers both stems, and a recheck that confirms one moves its date.
+    repo.today = "2026-11-20".to_owned();
+    let later = repo.epistem_fed(&repo.root, &["stem", "refresh", "r", "2"], "b\n");
+    assert!(
+        later.stdout.ends_with(
+            "`assessed` is now 2026-11-20: the same evidence supports the same confidence\n"
+        ),
+        "{later:?}"
+    );
+}
+
+#[test]
+fn a_file_that_changed_outside_the_quoted_lines_is_new_evidence_for_its_digest() {
+    let repo = store_with_r();
+    repo.write("notes.txt", "first\nsecond\n");
+    repo.git(&["add", "notes.txt"]);
+    repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=notes.txt",
+        "lines=1",
+        "sha256=auto",
+    ]);
+    repo.ok(&["assess", "r"]);
+    repo.commit_all("a judged record");
+    let judged = repo.read("epistem/r.md");
+
+    repo.write("notes.txt", "first\nthird\n");
+    let quoted = repo.ok(&["stem", "refresh", "r", "1", "lines=1"]);
+    assert_eq!(
+        quoted.stdout,
+        format!(
+            "stem 1 (source): those lines of `notes.txt` are the quote\n\
+             Check that the claim in the body of epistem/r.md still holds with this evidence, and correct it if it does not.\n\
+             {JUDGE_AGAIN}"
+        )
+    );
+    let now = repo.read("epistem/r.md");
+    assert_ne!(now, judged);
+    assert!(now.contains("assessed = \"2026-11-14\"\n"), "{now}");
+    assert_eq!(repo.epistem(&["check"]).checks(), ["confidence-unchanged"]);
+}
+
 /// Whether `text` has a line feed that no carriage return precedes.
 fn has_bare_line_feed(text: &str) -> bool {
     text.replace("\r\n", "").contains('\n')
@@ -3334,6 +3538,9 @@ fn a_file_with_windows_line_endings_keeps_them() {
     assert!(!has_bare_line_feed(&text), "{text:?}");
     assert!(text.contains("assessed = \"2026-11-14\"\r\n"), "{text:?}");
     assert_eq!(text.matches("[[stem]]\r\n").count(), 3, "{text:?}");
+    // The stems changed after the judgment.
+    repo.ok(&["assess", "r"]);
+    assert!(!has_bare_line_feed(&repo.read("epistem/r.md")));
     assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
 }
 
@@ -4643,6 +4850,9 @@ fn review_lists_the_records_worth_a_second_look() {
          \x20 - nothing names `epistem/derived.md`: no code, doc, or record points to it\n\
          Each line is a reason to read the record again, not a verdict. Delete or merge a record only after reading it.\n"
     );
+    // The pointers it finds do not depend on how the user has git print matches.
+    repo.user_config(GREP_CONFIG);
+    assert_eq!(repo.ok(&["list", "--review"]).stdout, review.stdout);
 
     // A store where nothing stands out prints nothing.
     let clean = Repo::new();
@@ -4878,6 +5088,11 @@ fn a_pointer_to_a_record_that_does_not_exist_is_a_warning() {
         warning("docs/limits.md", 2, "window"),
         warning("src/limits.py", 1, "batch-limit"),
     );
+    for mode in [&["check"][..], &["check", "--staged"]] {
+        assert_eq!(repo.ok(mode).stdout, both, "{mode:?}");
+    }
+    // What the search finds does not depend on how the user has git print matches.
+    repo.user_config(GREP_CONFIG);
     for mode in [&["check"][..], &["check", "--staged"]] {
         assert_eq!(repo.ok(mode).stdout, both, "{mode:?}");
     }
