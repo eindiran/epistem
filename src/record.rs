@@ -42,8 +42,6 @@ pub(crate) enum Confidence {
 }
 
 impl Confidence {
-    const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
-
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Low => "low",
@@ -53,8 +51,10 @@ impl Confidence {
     }
 
     fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
+        // The variants that clap derives, which leaves none out.
+        <Self as clap::ValueEnum>::value_variants()
+            .iter()
+            .copied()
             .find(|confidence| confidence.name() == name)
     }
 }
@@ -373,7 +373,7 @@ fn parse_stem(number: usize, table: &toml::Table, issues: &mut Vec<Issue>) -> St
         Some(toml::Value::String(name)) => {
             let provenance = Provenance::from_name(name);
             if provenance.is_none() {
-                let known: Vec<_> = Provenance::ALL.iter().map(|known| known.name()).collect();
+                let known: Vec<_> = Provenance::all().iter().map(|known| known.name()).collect();
                 stem_issue(format!(
                     "stem {number}: unknown provenance `{name}`, expected one of {}",
                     known.join(", ")
@@ -448,7 +448,7 @@ fn parse_stem(number: usize, table: &toml::Table, issues: &mut Vec<Issue>) -> St
 /// cites a commit's message, which has no digest.
 fn source_evidence(label: &str, present: &BTreeSet<&str>, issue: &mut impl FnMut(String)) {
     let has = |name: &str| present.contains(name);
-    if !has("quote") && !has("sha256") && !has("absent") {
+    if !Provenance::Source.evidence().any(has) {
         issue(format!(
             "{label}: missing `quote`, or `sha256` for a file that cannot be quoted, or `absent` for a text the file does not have"
         ));
@@ -687,7 +687,7 @@ Confidence is medium: one board and one run.
 
     #[test]
     fn each_provenance_accepts_its_required_fields() {
-        for provenance in Provenance::ALL {
+        for &provenance in Provenance::all() {
             assert_eq!(
                 messages(&record_with_stem(provenance, None), "r"),
                 Vec::<String>::new(),
@@ -698,7 +698,7 @@ Confidence is medium: one board and one run.
 
     #[test]
     fn each_missing_required_field_is_reported() {
-        for provenance in Provenance::ALL {
+        for &provenance in Provenance::all() {
             for field in required_fields(provenance) {
                 let found = messages(&record_with_stem(provenance, Some(field)), "r");
                 let expected = match (provenance, *field) {
