@@ -149,6 +149,8 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
         base,
         staged,
     } = options;
+    // A command that writes a record and then the block is not read halfway.
+    let _lock = repo.lock_to_read();
     let snapshot = if staged {
         Some(Snapshot::of_store(repo)?)
     } else {
@@ -510,10 +512,10 @@ fn sources(reading: &Reading, files: &[RecordFile]) -> Vec<Finding> {
         }
         let label = stem.label(number - 1);
         match Cited::of(stem) {
-            // Reported with the real name by `uncommittable`. Whether the file opens
-            // under the cited name depends on the file system, so its content is not
-            // compared.
-            Some(Cited::File(path)) if spelling::misspelled(reading.repo, path).is_some() => {
+            // Reported by `uncommittable`. Whether a file opens under a name in another
+            // letter case depends on the file system, and a file outside the repository
+            // or inside `.git/` is not the repository's to read, so nothing is compared.
+            Some(Cited::File(path)) if misnamed_reason(reading.repo, path).is_some() => {
                 continue;
             }
             // A file that is in the work tree and was not staged is missing from the
@@ -987,8 +989,9 @@ fn artifacts(
         let message = if file.mode != git::SYMLINK_MODE {
             // An unlocked annexed file is staged as a small text file that names the
             // content. It is already in the annex and only has to be locked again.
-            let staged = git::file_at(root, "", &file.path)?.unwrap_or_default();
-            if annex::is_pointer(staged.as_bytes()) {
+            if git::staged_bytes(root, &file.path, annex::MAX_POINTER_BYTES)?
+                .is_some_and(|staged| annex::is_pointer(&staged))
+            {
                 format!(
                     "an unlocked annexed file: lock it with `git annex lock {}`",
                     file.path

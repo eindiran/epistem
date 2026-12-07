@@ -25,7 +25,7 @@ use crate::store::{RecordFile, Store, record_rel_path};
 
 /// Reads everything on standard input once, when a command needs it. `None` when
 /// nothing was piped in.
-pub(crate) type Input<'a> = &'a mut dyn FnMut() -> Option<String>;
+pub(crate) type Input<'a> = &'a mut dyn FnMut() -> Result<Option<String>, Error>;
 
 fn invalid(message: String) -> Error {
     Error::Invalid(message)
@@ -183,8 +183,12 @@ fn parse_pairs(pairs: &[String]) -> Result<(BTreeMap<String, String>, Option<Str
 
 fn written(name: &str, value: &str) -> Written {
     match field_kind(name) {
-        // A count is written bare. Anything else is left for the parser to reject.
-        Some(FieldKind::Count) if value.parse::<i64>().is_ok() => Written::Bare(value.to_owned()),
+        // A count is written bare, and as TOML spells the number: `03` is not one.
+        // Anything else is left for the parser to reject.
+        Some(FieldKind::Count) => value.parse::<i64>().map_or_else(
+            |_| Written::Text(value.to_owned()),
+            |count| Written::Bare(count.to_string()),
+        ),
         _ => Written::Text(value.to_owned()),
     }
 }
@@ -354,12 +358,18 @@ pub(crate) fn add(
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     let (mut fields, lines) = parse_pairs(pairs)?;
+    // `./src/a.rs`, as a shell completes it, is the path `src/a.rs`.
+    if let Some(path) = fields.get_mut("path") {
+        while let Some(rest) = path.strip_prefix("./") {
+            *path = rest.trim_start_matches('/').to_owned();
+        }
+    }
     // A record that is not there is reported before the output is waited for.
     store.read(id)?;
     // The output is read before the lock is taken. The command that prints it can run
     // for a long time, and other writers must not wait for it.
     if provenance == Provenance::Command && !fields.contains_key("output") {
-        let output = input().ok_or_else(|| {
+        let output = input()?.ok_or_else(|| {
             invalid(
                 "a `command` stem needs the command's output, and standard input had none: pipe it in, as in `<command> | epistem stem add ...`, or give `output=<text>`. A command that prints only on standard error needs `2>&1`. epistem does not run the command"
                     .to_owned(),
@@ -679,18 +689,22 @@ fn pick(record: &Record, number: Option<usize>) -> Result<usize, Error> {
     }
 }
 
-/// The dates of a stem observed again on `today`: `observed`, and `expires` moved to keep
-/// the period the stem had. A stem without `observed` gets neither.
+/// The dates of a stem observed again on `today`: `observed`, when the stem has one, and
+/// `expires` moved to keep the period the stem had. A stem with `expires` alone gets the
+/// default period. `expires` never moves back: a date far ahead, which no period after
+/// `today` reaches or the calendar cannot hold, stays as it is.
 fn redate(stem: &Stem, today: Date) -> Vec<(&'static str, String)> {
-    let Some(observed) = stem.text("observed").and_then(date::parse) else {
-        return Vec::new();
-    };
-    let mut dates = vec![("observed", today.to_string())];
+    let observed = stem.text("observed").and_then(date::parse);
+    let mut dates = Vec::new();
+    if observed.is_some() {
+        dates.push(("observed", today.to_string()));
+    }
     if let Some(expires) = stem.text("expires").and_then(date::parse) {
-        let period = date::days_between(observed, expires)
+        let period = observed
+            .and_then(|observed| date::days_between(observed, expires))
             .filter(|days| *days >= 0)
             .unwrap_or(DEFAULT_EXPIRY_DAYS);
-        let moved = date::days_after(today, period).unwrap_or(today);
+        let moved = date::days_after(today, period).map_or(expires, |moved| moved.max(expires));
         dates.push(("expires", moved.to_string()));
     }
     dates
@@ -946,7 +960,7 @@ pub(crate) fn refresh(
         ));
     }
     let output = if is_command {
-        Some(input().ok_or_else(|| {
+        Some(input()?.ok_or_else(|| {
             invalid(format!(
                 "standard input had no output to compare with the stem: run the stem's command and pipe its output in, as in `<command> | epistem stem refresh {id} {number}`. A command that prints only on standard error needs `2>&1`. If it prints nothing now, the stem has no evidence left: correct the record. epistem does not run the command"
             ))
@@ -1036,6 +1050,52 @@ pub(crate) fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first stem of a record whose front matter has `stem` in it.
+    fn stem(stem: &str) -> Stem {
+        let text = format!(
+            "+++\nid = \"r\"\ntopic = \"t\"\nconfidence = \"low\"\nrecheck = \"c\"\n\n[[stem]]\n{stem}+++\n\nA claim.\n"
+        );
+        record::parse(&text, "r").unwrap().record.stems.remove(0)
+    }
+
+    #[test]
+    fn a_recheck_moves_the_dates_forward_and_never_back() {
+        let today = Date::constant(2026, 11, 14);
+        let dated = |fields: &str| redate(&stem(fields), today);
+        let command = "provenance = \"command\"\nrun = \"c\"\noutput = \"o\"\n";
+        // The period of 30 days is kept.
+        assert_eq!(
+            dated(&format!(
+                "{command}observed = \"2026-10-01\"\nexpires = \"2026-10-31\"\n"
+            )),
+            [
+                ("observed", "2026-11-14".to_owned()),
+                ("expires", "2026-12-14".to_owned())
+            ]
+        );
+        // A date that the calendar cannot move further stays.
+        assert_eq!(
+            dated(&format!(
+                "{command}observed = \"2026-10-01\"\nexpires = \"9999-12-31\"\n"
+            )),
+            [
+                ("observed", "2026-11-14".to_owned()),
+                ("expires", "9999-12-31".to_owned())
+            ]
+        );
+        // A stem with `expires` alone gets the default period, and keeps a later date.
+        let source = "provenance = \"source\"\npath = \"a.rs\"\nquote = \"q\"\n";
+        assert_eq!(
+            dated(&format!("{source}expires = \"2026-11-01\"\n")),
+            [("expires", "2026-12-14".to_owned())]
+        );
+        assert_eq!(
+            dated(&format!("{source}expires = \"2030-01-01\"\n")),
+            [("expires", "2030-01-01".to_owned())]
+        );
+        assert_eq!(dated(source), []);
+    }
 
     #[test]
     fn line_ranges_are_one_number_or_two() {
@@ -1144,6 +1204,9 @@ mod tests {
     #[test]
     fn a_count_is_written_bare_and_text_is_quoted() {
         assert_eq!(written("samples", "3"), Written::Bare("3".to_owned()));
+        // As TOML spells the number: `03` is not one there.
+        assert_eq!(written("samples", "03"), Written::Bare("3".to_owned()));
+        assert_eq!(written("samples", "+12"), Written::Bare("12".to_owned()));
         assert_eq!(
             written("samples", "three"),
             Written::Text("three".to_owned())

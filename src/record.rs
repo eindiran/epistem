@@ -341,6 +341,14 @@ fn record_text(table: &toml::Table, name: &str, issue: &mut impl FnMut(String)) 
         Some(toml::Value::String(text)) if text.trim().is_empty() => {
             issue(format!("`{name}` is empty"));
         }
+        // The topic is the end of the record's line in the index, where a tool that
+        // trims lines would take the whitespace away and leave the two different.
+        Some(toml::Value::String(text)) if name == "topic" && text.trim() != text => {
+            issue(format!(
+                "`{name}` starts or ends with whitespace: remove it"
+            ));
+            return text.trim().to_owned();
+        }
         Some(toml::Value::String(text)) => return text.clone(),
         Some(_) => issue(format!("`{name}` must be a string")),
     }

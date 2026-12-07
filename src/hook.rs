@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::error::Error;
 use crate::git;
-use crate::store::Store;
+use crate::store::{self, Store};
 
 const BEGIN: &str = "# epistem:begin";
 const END: &str = "# epistem:end";
@@ -116,11 +116,9 @@ fn read(path: &Path) -> Result<Option<String>, Error> {
     }
 }
 
+/// Written whole or not at all: git may run the hook while it is being changed.
 fn write(path: &Path, text: &str) -> Result<(), Error> {
-    fs::write(path, text).map_err(|source| Error::Write {
-        path: path.to_path_buf(),
-        source,
-    })
+    store::replace_file(path, text)
 }
 
 #[cfg(unix)]

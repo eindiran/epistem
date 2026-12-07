@@ -484,14 +484,29 @@ fn stem_command(
 }
 
 /// Everything on standard input, or `None` when it is a terminal or holds nothing.
-fn piped_input() -> Option<String> {
+/// Fails when it cannot be read or is not text: output is recorded as it was printed,
+/// and bytes that are not UTF-8 would be recorded as something else.
+fn piped_input() -> Result<Option<String>, Error> {
     let mut stdin = io::stdin();
     if stdin.is_terminal() {
-        return None;
+        return Ok(None);
     }
     let mut bytes = Vec::new();
-    stdin.read_to_end(&mut bytes).ok()?;
-    (!bytes.is_empty()).then(|| String::from_utf8_lossy_owned(bytes))
+    stdin
+        .read_to_end(&mut bytes)
+        .map_err(|source| Error::Read {
+            path: "standard input".into(),
+            source,
+        })?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    String::from_utf8(bytes).map(Some).map_err(|_| {
+        Error::Invalid(
+            "standard input is not UTF-8 text, so it cannot be recorded as it was printed: pipe it through a command that prints text, such as `xxd`"
+                .to_owned(),
+        )
+    })
 }
 
 /// The stem number and the `lines=` range among the arguments of `epistem stem refresh`.

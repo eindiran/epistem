@@ -293,7 +293,7 @@ pub(crate) fn get(root: &Path, path: &str) -> Result<(), Error> {
 const POINTER_PREFIX: &[u8] = b"/annex/objects/";
 
 /// The largest file that git-annex reads as such a pointer.
-const MAX_POINTER_BYTES: usize = 32 * 1024;
+pub(crate) const MAX_POINTER_BYTES: usize = 32 * 1024;
 
 /// Whether `bytes` are a pointer to annexed content and not the content.
 pub(crate) fn is_pointer(bytes: &[u8]) -> bool {
