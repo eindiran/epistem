@@ -3,12 +3,22 @@ id = "judged-is-binding"
 topic = "why a record's judged digest is checked whatever its assessed date says"
 confidence = "high"
 assessed = "2026-12-07"
-judged = "47088086ba962317"
+judged = "3c8de24a32ca2f92"
 recheck = "Run cargo test --lib a_judgment_that_a_stem_change and cargo test --test cli a_recheck_of_one_stem. Both fail when the digest only excuses a record."
 
 [[stem]]
 provenance = "source"
-path = "src/check.rs"
+path = "src/stem.rs"
+quote = '''
+    // The same evidence supports the same judgment, when the judgment was of these stems.
+    // After another stem changed, the writer has to judge again, and a new date would
+    // hide that.
+    let reassessed = confirmed && record.assessed.is_some() && judgment_covers(store, id, record)?;
+'''
+
+[[stem]]
+provenance = "source"
+path = "src/confidence.rs"
 quote = '''
         if let Some(judged) = &now.judged {
             if *judged != state::evidence_digest(&now.stems) {
@@ -25,17 +35,7 @@ quote = '''
 
 [[stem]]
 provenance = "source"
-path = "src/stem.rs"
-quote = '''
-    // The same evidence supports the same judgment, when the judgment was of these stems.
-    // After another stem changed, the writer has to judge again, and a new date would
-    // hide that.
-    let reassessed = confirmed && record.assessed.is_some() && judgment_covers(store, id, record)?;
-'''
-
-[[stem]]
-provenance = "source"
-path = "src/check.rs"
+path = "src/confidence.rs"
 quote = '''
     fn a_judgment_that_a_stem_change_follows_fails_whatever_the_commit_holds() {
         // The commit holds no judgment, or one of two weeks ago. After `assess` the date

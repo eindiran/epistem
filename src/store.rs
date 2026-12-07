@@ -529,6 +529,25 @@ impl RecordFile {
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use super::RecordFile;
+
+    /// A record file with the front matter of a complete record, `stems` in it, and
+    /// `body` below it.
+    pub(crate) fn record(id: &str, topic: &str, stems: &str, body: &str) -> RecordFile {
+        let text = format!(
+            "+++\nid = \"{id}\"\ntopic = \"{topic}\"\nconfidence = \"low\"\nrecheck = \"c\"\n{stems}+++\n\n{body}\n"
+        );
+        RecordFile::from_bytes(id.to_owned(), text.as_bytes())
+    }
+
+    /// A record file with no stems.
+    pub(crate) fn plain(id: &str) -> RecordFile {
+        record(id, "a topic", "", "A claim.")
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

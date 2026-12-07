@@ -1,20 +1,26 @@
 //! `epistem artifact add` and `epistem artifact get`. An artifact is stored as
 //! `epistem/.artifacts/<record-id>/<file>`, annexed and locked. A stem of another record
 //! cites it at that path, so a file that several records cite is stored once.
+//!
+//! Also what `epistem check` reports about artifacts and the git-annex they need.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use jiff::civil::Date;
 
-use crate::annex;
+use crate::annex::{self, Availability};
+use crate::content;
 use crate::edit::{self, Change};
 use crate::error::Error;
+use crate::finding::{Check, Finding};
+use crate::git;
 use crate::record::is_slug;
 use crate::state::sha256_hex;
 use crate::stem;
-use crate::store::{ARTIFACTS_DIR, STORE_DIR, Store, record_rel_path};
+use crate::store::{ARTIFACTS_DIR, RecordFile, STORE_DIR, Store, record_rel_path};
 
 fn invalid(message: String) -> Error {
     Error::Invalid(message)
@@ -332,6 +338,153 @@ pub(crate) fn get(store: &Store, path: &Path, out: &mut dyn Write) -> Result<(),
     }
     writeln!(out, "{}", full.display()).map_err(Error::Output)
 }
+
+struct Citation<'a> {
+    file: &'a RecordFile,
+    label: String,
+    /// The artifact's path relative to the repository root.
+    path: String,
+    key: &'a str,
+}
+
+fn citations(files: &[RecordFile]) -> Vec<Citation<'_>> {
+    content::stems(files)
+        .filter_map(|(file, label, stem)| {
+            let path = format!("{STORE_DIR}/{}", stem.text("artifact")?);
+            Some(Citation {
+                file,
+                label,
+                path,
+                key: stem.text("key")?,
+            })
+        })
+        .collect()
+}
+
+/// The git-annex version, files under `.artifacts/` that are not annexed, cited keys
+/// that do not match, and artifacts with no known copy.
+pub(crate) fn check(
+    root: &Path,
+    tracked: &[git::Tracked],
+    files: &[RecordFile],
+) -> Result<Vec<Finding>, Error> {
+    let artifacts_dir = format!("{STORE_DIR}/{ARTIFACTS_DIR}");
+    let cited = citations(files);
+    // A store without artifacts is checked without git-annex, whichever version is
+    // installed. A distribution's package can be older than the minimum, and that must
+    // not fail the check of a store that never uses it.
+    if tracked.is_empty() && cited.is_empty() {
+        return Ok(Vec::new());
+    }
+    // An old git-annex is not run on the repository, so the artifact checks are skipped
+    // along with it. The reader may be an agent in a hook, which should report this and
+    // leave the machine's packages alone.
+    let unusable = match annex::probe(root)? {
+        Availability::Usable => None,
+        Availability::TooOld(found) => Some(format!(
+            "git-annex {found} is older than the minimum {}, so the artifacts cannot be checked. Upgrading it {NOT_FOR_AN_AGENT}",
+            annex::MIN_VERSION
+        )),
+        Availability::Missing(reason) => Some(format!(
+            "git-annex is not available ({reason}), so the artifacts cannot be checked. Installing it {NOT_FOR_AN_AGENT}"
+        )),
+    };
+    if let Some(message) = unusable {
+        return Ok(vec![Finding::error(
+            Check::AnnexVersion,
+            STORE_DIR,
+            message,
+        )]);
+    }
+
+    let has_links = tracked.iter().any(|file| file.mode == git::SYMLINK_MODE);
+    let located = if has_links {
+        annex::whereis(root, &artifacts_dir)?
+    } else {
+        Vec::new()
+    };
+    let located: BTreeMap<&str, &annex::Located> = located
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+
+    let mut findings = Vec::new();
+    for file in tracked {
+        let message = if file.mode != git::SYMLINK_MODE {
+            // An unlocked annexed file is staged as a small text file that names the
+            // content. It is already in the annex and only has to be locked again.
+            if git::staged_bytes(root, &file.path, annex::MAX_POINTER_BYTES)?
+                .is_some_and(|staged| annex::is_pointer(&staged))
+            {
+                format!(
+                    "an unlocked annexed file: lock it with `git annex lock {}`",
+                    file.path
+                )
+            } else {
+                "tracked as an ordinary file and not a locked annexed file: remove it from git and add it with `epistem artifact add`".to_owned()
+            }
+        } else if !located.contains_key(file.path.as_str()) {
+            "a symbolic link that git-annex does not know: add artifacts with `epistem artifact add`"
+                .to_owned()
+        } else {
+            continue;
+        };
+        findings.push(Finding::error(Check::ArtifactBlob, &file.path, message));
+    }
+    for (path, file) in &located {
+        if file.copies == 0 {
+            findings.push(Finding::warning(
+                Check::ArtifactCopies,
+                *path,
+                "no repository is known to hold its content".to_owned(),
+            ));
+        }
+    }
+    // An artifact is added before a stem names it, so every artifact passes through
+    // this state, and it is a warning.
+    for path in located.keys() {
+        if !cited.iter().any(|citation| citation.path == *path) {
+            findings.push(Finding::warning(
+                Check::ArtifactUncited,
+                *path,
+                format!(
+                    "no stem cites it: write it into one with `epistem artifact add {path} --stem <n>`"
+                ),
+            ));
+        }
+    }
+    let tracked_paths: BTreeSet<&str> = tracked.iter().map(|file| file.path.as_str()).collect();
+    for Citation {
+        file,
+        label,
+        path,
+        key,
+    } in &cited
+    {
+        let message = match located.get(path.as_str()) {
+            Some(found) if found.key == *key => continue,
+            Some(found) => {
+                format!(
+                    "{label}: cites key `{key}` but `{path}` has key `{}`",
+                    found.key
+                )
+            }
+            None if tracked_paths.contains(path.as_str()) => {
+                format!("{label}: `{path}` is not an annexed file, so its key cannot match")
+            }
+            None => format!(
+                "{label}: `{path}` is not in the store: add the file with `epistem artifact add`"
+            ),
+        };
+        findings.push(Finding::error(Check::ArtifactKey, file.rel_path(), message));
+    }
+    Ok(findings)
+}
+
+/// The end of a finding about a git-annex that cannot be used. Changing the machine's
+/// packages is not something an agent should do to make a check pass.
+const NOT_FOR_AN_AGENT: &str =
+    "is for the person who runs this machine: tell them, and do not install packages yourself";
 
 #[cfg(test)]
 mod tests {

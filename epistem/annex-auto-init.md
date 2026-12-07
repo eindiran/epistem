@@ -2,7 +2,8 @@
 id = "annex-auto-init"
 topic = "when git-annex initializes a clone by itself, and what that writes"
 confidence = "high"
-assessed = "2026-11-14"
+assessed = "2026-12-07"
+judged = "92a4b3017d8e17ab"
 recheck = "From the repository root, run the `run` line of the `command` stem and compare what it prints with `output`."
 
 [[stem]]
@@ -34,7 +35,7 @@ expires = "2027-05-14"
 
 [[stem]]
 provenance = "source"
-path = "src/check.rs"
+path = "src/artifact.rs"
 quote = '''
     let located = if has_links {
         annex::whereis(root, &artifacts_dir)?

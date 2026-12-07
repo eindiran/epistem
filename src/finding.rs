@@ -124,6 +124,16 @@ impl fmt::Display for Finding {
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use super::Finding;
+
+    /// Each finding as `epistem check` prints it.
+    pub(crate) fn summary(findings: &[Finding]) -> Vec<String> {
+        findings.iter().map(ToString::to_string).collect()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -9,7 +9,7 @@ use std::fs;
 
 use jiff::civil::Date;
 
-use crate::check;
+use crate::content;
 use crate::date;
 use crate::edit;
 use crate::error::Error;
@@ -225,9 +225,9 @@ pub(crate) fn create(
             let mut ids: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
             ids.insert(draft.id);
             let record = RecordFile::from_bytes(draft.id.to_owned(), text.as_bytes());
-            let errors = check::introduced(store.root(), &ids, None, &record, today)?;
+            let errors = content::introduced(store.root(), &ids, None, &record, today)?;
             if !errors.is_empty() {
-                return Err(check::refusal(
+                return Err(content::refusal(
                     &format!("{rel_path} was not created"),
                     &errors,
                 ));

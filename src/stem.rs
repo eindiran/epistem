@@ -12,7 +12,7 @@ use std::io::Write;
 use jiff::civil::Date;
 
 use crate::annex;
-use crate::check;
+use crate::content;
 use crate::date;
 use crate::edit::{self, Change, Written};
 use crate::error::Error;
@@ -207,11 +207,11 @@ fn refuse_new_errors(
     ids.insert(id);
     let before = files.iter().find(|file| file.file_id == id);
     let after = RecordFile::from_bytes(id.to_owned(), edited.as_bytes());
-    let errors = check::introduced(store.root(), &ids, before, &after, today)?;
+    let errors = content::introduced(store.root(), &ids, before, &after, today)?;
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(check::refusal(what, &errors))
+        Err(content::refusal(what, &errors))
     }
 }
 
@@ -396,7 +396,7 @@ pub(crate) fn add(
     } else if provenance == Provenance::Source
         && let Some(cited) = fields.get("path")
         && record::stays_inside(cited)
-        && let Some(reason) = check::uncommittable_reason(store.root(), cited)?
+        && let Some(reason) = content::uncommittable_reason(store.root(), cited)?
     {
         // Refused before the file is read: it may be outside the repository.
         return Err(invalid(format!("{not_added}: {reason}")));
