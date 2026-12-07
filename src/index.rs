@@ -113,6 +113,22 @@ impl Fences {
     }
 }
 
+/// The line, counted from 1, of a code fence in `text` that is never closed. Such a fence
+/// runs to the end of the file, so a block written after it is code: its markers are
+/// not found, and each write would append another block.
+pub(crate) fn open_fence(text: &str) -> Option<usize> {
+    let mut fences = Fences::default();
+    let mut opened = None;
+    for (index, line) in text.lines().enumerate() {
+        let was_open = fences.open.is_some();
+        fences.is_code(line);
+        if !was_open && fences.open.is_some() {
+            opened = Some(index + 1);
+        }
+    }
+    fences.open.and(opened)
+}
+
 /// The byte range of the block in `text`, from the start of the [`BEGIN`] line to the
 /// end of the [`END`] marker. `None` when `text` has neither marker.
 ///
@@ -171,7 +187,14 @@ pub(crate) fn replace(text: &str, block: &str) -> Result<String, String> {
     Ok(match find(text)? {
         Some((begin, end)) => format!("{}{block}{}", &text[..begin], &text[end..]),
         None if text.trim().is_empty() => format!("{block}{eol}"),
-        None => format!("{}{eol}{eol}{block}{eol}", text.trim_end()),
+        None => {
+            if let Some(line) = open_fence(text) {
+                return Err(format!(
+                    "{AGENTS_FILE} has a code fence, opened on line {line}, that is never closed, and the block would be written inside it: close the fence"
+                ));
+            }
+            format!("{}{eol}{eol}{block}{eol}", text.trim_end())
+        }
     })
 }
 
@@ -213,6 +236,30 @@ mod tests {
             line("a-first", "the first topic"),
             line("b-second", "the second topic"),
         ]
+    }
+
+    #[test]
+    fn a_block_is_not_written_inside_a_code_fence_that_is_never_closed() {
+        let block = render(&sample_lines());
+        let open = "# Agents\n\nRun this first:\n\n```sh\nmake check\n";
+        assert_eq!(open_fence(open), Some(5));
+        assert_eq!(
+            replace(open, &block).unwrap_err(),
+            "AGENTS.md has a code fence, opened on line 5, that is never closed, and the block would be written inside it: close the fence"
+        );
+
+        // A fence that is closed, and one that is opened after the block, change nothing.
+        let closed = format!("{open}```\n");
+        assert_eq!(open_fence(&closed), None);
+        let written = replace(&closed, &block).unwrap();
+        assert!(written.ends_with(&format!("```\n\n{block}\n")), "{written}");
+        let after = format!("{written}\n~~~\nan example\n");
+        assert_eq!(
+            open_fence(&after),
+            Some(closed.lines().count() + block.lines().count() + 3)
+        );
+        assert_eq!(replace(&after, &block).unwrap(), after);
+        assert_eq!(open_fence("no fence\n"), None);
     }
 
     #[test]

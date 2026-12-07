@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -103,6 +103,29 @@ pub(crate) fn require_writable(path: &Path) -> Result<(), Error> {
         )));
     }
     Ok(())
+}
+
+/// The path, relative to `root`, that the symbolic link at `path` under `root` names.
+/// `None` when no link is there, and for a target that is absolute, leaves `root`, or is
+/// not UTF-8.
+pub(crate) fn link_target(root: &Path, path: &str) -> Option<String> {
+    let target = fs::read_link(root.join(path)).ok()?;
+    let mut parts: Vec<String> = Path::new(path)
+        .parent()?
+        .components()
+        .map(|part| part.as_os_str().to_str().map(str::to_owned))
+        .collect::<Option<_>>()?;
+    for part in target.components() {
+        match part {
+            Component::Normal(name) => parts.push(name.to_str()?.to_owned()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(parts.join("/"))
 }
 
 fn no_record(id: &str) -> Error {
@@ -522,6 +545,29 @@ mod tests {
             );
             assert!(!store.has_record(not_an_id));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_names_a_path_inside_the_repository_or_nothing() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("docs/sub")).unwrap();
+        let cases = [
+            ("AGENTS.md", "CLAUDE.md", Some("CLAUDE.md")),
+            ("docs/a.md", "../CLAUDE.md", Some("CLAUDE.md")),
+            ("docs/sub/b.md", "./../c.md", Some("docs/c.md")),
+            ("docs/out.md", "../../elsewhere.md", None),
+            ("docs/abs.md", "/etc/hosts", None),
+        ];
+        for (link, target, expected) in cases {
+            symlink(target, root.join(link)).unwrap();
+            assert_eq!(link_target(root, link).as_deref(), expected, "{link}");
+        }
+        fs::write(root.join("plain.md"), "text\n").unwrap();
+        assert_eq!(link_target(root, "plain.md"), None);
+        assert_eq!(link_target(root, "missing.md"), None);
     }
 
     #[cfg(unix)]

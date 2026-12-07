@@ -184,9 +184,21 @@ pub(crate) fn checkout_index(root: &Path, dir: &Path, paths: &[&str]) -> Result<
     // git appends each path to the prefix as text, so the prefix ends with a separator.
     let prefix = format!("--prefix={}/", dir.display());
     for batch in paths.chunks(CHECKOUT_BATCH) {
-        let mut args = vec!["checkout-index", "--force", prefix.as_str(), "--"];
-        args.extend(batch);
-        run_ok(root, &args)?;
+        let command = |options: &[&'static str]| {
+            let mut args = vec!["checkout-index", "--force"];
+            args.extend(options);
+            args.extend([prefix.as_str(), "--"]);
+            args.extend(batch);
+            args
+        };
+        if run(root, &command(&[]))?.success {
+            continue;
+        }
+        // git 2.36 and later refuse a path that a sparse checkout leaves out of the work
+        // tree, and have an option to write it all the same. The files go to a
+        // directory of their own, so that is what is wanted here. An older git has no
+        // such option and refuses no such path, so it is given only after a failure.
+        run_ok(root, &command(&["--ignore-skip-worktree-bits"]))?;
     }
     Ok(())
 }
@@ -273,12 +285,30 @@ pub(crate) fn intent_to_add(root: &Path, paths: &[&str]) -> Result<Vec<String>, 
     Ok(nul_separated(&run_ok(root, &args)?))
 }
 
-/// Whether git ignores `path` and does not track it.
-pub(crate) fn is_ignored(root: &Path, path: &str) -> Result<bool, Error> {
-    // git prints the path when it is ignored. The exit code is 1 when it is not, which
-    // is not a failure here.
+/// What `git check-ignore` says about a path.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Ignored {
+    No,
+    /// git ignores the path and does not track it.
+    Yes,
+    /// git cannot say, in its own words. A path inside a submodule is refused this way.
+    Refused(String),
+}
+
+pub(crate) fn is_ignored(root: &Path, path: &str) -> Result<Ignored, Error> {
     let output = run(root, &["check-ignore", "--", path])?;
-    Ok(output.success && !output.stdout.trim().is_empty())
+    Ok(match output.code {
+        // git prints the path when it is ignored.
+        Some(0) if !output.stdout.trim().is_empty() => Ignored::Yes,
+        Some(0 | 1) => Ignored::No,
+        _ => Ignored::Refused(
+            output
+                .stderr
+                .trim()
+                .trim_start_matches("fatal: ")
+                .to_owned(),
+        ),
+    })
 }
 
 fn nul_separated(stdout: &str) -> Vec<String> {

@@ -390,12 +390,17 @@ pub(crate) fn uncommittable_reason(root: &Path, path: &str) -> Result<Option<Str
     if let Some(reason) = spelling::misspelled(root, path) {
         return Ok(Some(reason));
     }
-    if git::is_ignored(root, path)? {
-        return Ok(Some(format!(
+    Ok(match git::is_ignored(root, path)? {
+        git::Ignored::No => None,
+        git::Ignored::Yes => Some(format!(
             "`{path}` is ignored by git, so no commit can hold it"
-        )));
-    }
-    Ok(None)
+        )),
+        // A path inside a submodule: a commit of this repository holds the submodule's
+        // commit and none of its files.
+        git::Ignored::Refused(why) => Some(format!(
+            "`{path}` cannot be in a commit of this repository: git says \"{why}\""
+        )),
+    })
 }
 
 /// `source` stems that cite a file no commit can hold. See [`uncommittable_reason`]. A
@@ -808,7 +813,12 @@ fn index_block(files: &[RecordFile], agents: &str) -> Vec<Finding> {
     let message = match index::is_current(agents, &index::render(&lines)) {
         Ok(true) => return Vec::new(),
         Ok(false) => match index::current(agents) {
-            Ok(None) => "there is no epistem block: run `epistem index`".to_owned(),
+            Ok(None) => match index::open_fence(agents) {
+                Some(line) => format!(
+                    "there is no epistem block outside the code fence that is opened on line {line} and never closed: close the fence, delete any block inside it, then run `epistem index`"
+                ),
+                None => "there is no epistem block: run `epistem index`".to_owned(),
+            },
             _ => "the epistem block is out of date: run `epistem index`".to_owned(),
         },
         Err(message) => message,
@@ -854,12 +864,16 @@ fn staged_index_block(
     if index::is_current(&index::read_agents(repo)?, &index::render(&lines)) != Ok(true) {
         return Ok(found);
     }
+    // Through a symbolic link the block is in the file that the link names, and that
+    // file is the one to stage.
+    let holder =
+        store::link_target(repo.root(), AGENTS_FILE).unwrap_or_else(|| AGENTS_FILE.to_owned());
     let message = match staged_block {
         Some(_) => format!(
-            "the staged block does not match the staged records, and the block in the work tree does: run `git add {AGENTS_FILE}`"
+            "the staged block does not match the staged records, and the block in the work tree does: run `git add {holder}`"
         ),
         None => format!(
-            "the index has no epistem block in `{AGENTS_FILE}`, and the block in the work tree matches the staged records: run `git add {AGENTS_FILE}`"
+            "the index has no epistem block in `{AGENTS_FILE}`, and the block in the work tree matches the staged records: run `git add {holder}`"
         ),
     };
     Ok(vec![Finding::error(INDEX_BLOCK, AGENTS_FILE, message)])
