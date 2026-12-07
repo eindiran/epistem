@@ -371,6 +371,18 @@ fn add_capture(repo: &Repo) -> (Vec<u8>, String) {
     (bytes, key)
 }
 
+/// `make test` runs from the hook of a commit, which gets these variables from git.
+#[test]
+fn the_tests_drop_every_variable_that_ties_git_to_a_repository() {
+    let repo = Repo::new();
+    let reported = repo.git(&["rev-parse", "--local-env-vars"]);
+    let missing: Vec<&str> = reported
+        .lines()
+        .filter(|name| !GIT_LOCAL_ENV.contains(name))
+        .collect();
+    assert_eq!(missing, Vec::<&str>::new());
+}
+
 #[test]
 fn a_store_is_built_checked_and_its_artifact_fetched_end_to_end() {
     let repo = Repo::new();

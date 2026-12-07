@@ -1380,37 +1380,19 @@ mod tests {
 
     /// Commits everything in the repository of `store`.
     fn commit(store: &Store) {
-        for args in [
-            &["add", "--all"][..],
-            // Allowed to be empty: an assessment can leave the record as it was.
+        git::testing::git(store.root(), &["add", "--all"]);
+        // Allowed to be empty: an assessment can leave the record as it was.
+        git::testing::git(
+            store.root(),
             &["commit", "--quiet", "--allow-empty", "--message", "store"],
-        ] {
-            let status = std::process::Command::new("git")
-                .arg("-C")
-                .arg(store.root())
-                .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_AUTHOR_NAME", "Test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-                .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-                .status()
-                .unwrap();
-            assert!(status.success(), "git {args:?}");
-        }
+        );
     }
 
     /// A repository whose one commit holds `text` as the record `r`.
     fn committed(text: &str) -> (tempfile::TempDir, Store) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
-        let status = std::process::Command::new("git")
-            .args(["init", "--quiet"])
-            .arg(&root)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        git::testing::git(&root, &["init", "--quiet"]);
         std::fs::create_dir(root.join(STORE_DIR)).unwrap();
         let store = Store::at(root);
         rewrite(&store, text);
