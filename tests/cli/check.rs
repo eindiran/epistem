@@ -489,6 +489,26 @@ fn check_asks_git_once_which_cited_files_it_ignores() {
 }
 
 #[test]
+fn check_looks_the_base_commit_up_once() {
+    let (repo, _) = committed_store();
+    repo.write("docs/limits.md", "A batch holds at most 100 jobs.\n");
+    repo.commit_all("add a doc");
+    let trace = repo.base().join("trace");
+    for arguments in [&["check"][..], &["check", "--base", "HEAD~1"]] {
+        fs::write(&trace, "").unwrap();
+        let run = repo.epistem_with(arguments, &[("GIT_TRACE", trace.to_str().unwrap())]);
+        assert_eq!(run.stdout, "0 errors, 0 warnings\n", "{run:?}");
+        // The confidence check and the doc check compare with the same commit.
+        let looked_up = fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("rev-parse --verify"))
+            .count();
+        assert_eq!(looked_up, 1, "{arguments:?}");
+    }
+}
+
+#[test]
 fn a_cited_file_that_git_refuses_does_not_hide_the_others() {
     let repo = store_with_r();
     let git_in = |dir: &Path, args: &[&str]| {
