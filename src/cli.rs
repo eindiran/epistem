@@ -14,6 +14,7 @@ use crate::assess;
 use crate::check;
 use crate::date;
 use crate::error::Error;
+use crate::finding::{Check, Severity};
 use crate::hook;
 use crate::index::{self, Outcome};
 use crate::init;
@@ -654,8 +655,8 @@ fn agent_hook(cli: &Cli, args: &CheckArgs, err: &mut dyn Write) -> Result<ExitCo
             // says so. A line that tells the agent to fix the findings would say the
             // opposite.
             let for_the_agent = findings.iter().any(|finding| {
-                finding.check != check::ANNEX_VERSION
-                    && (args.strict || finding.severity == check::Severity::Error)
+                finding.check != Check::AnnexVersion
+                    && (args.strict || finding.severity == Severity::Error)
             });
             (
                 report.render(args.format),

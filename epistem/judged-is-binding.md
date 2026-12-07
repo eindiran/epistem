@@ -2,6 +2,8 @@
 id = "judged-is-binding"
 topic = "why a record's judged digest is checked whatever its assessed date says"
 confidence = "high"
+assessed = "2026-12-07"
+judged = "47088086ba962317"
 recheck = "Run cargo test --lib a_judgment_that_a_stem_change and cargo test --test cli a_recheck_of_one_stem. Both fail when the digest only excuses a record."
 
 [[stem]]
@@ -11,7 +13,7 @@ quote = '''
         if let Some(judged) = &now.judged {
             if *judged != state::evidence_digest(&now.stems) {
                 findings.push(Finding::error(
-                    CONFIDENCE_UNCHANGED,
+                    Check::ConfidenceUnchanged,
                     path,
                     format!(
                         "its stems changed after `confidence` (`{confidence}`) was judged, since `judged` does not match them: {again}"
@@ -43,7 +45,7 @@ quote = '''
             assess_on(&store, TODAY);
             assert_eq!(unjudged(&store), NONE, "{base:?}");
             change_output(&store, "50", "80");
-            assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED], "{base:?}");
+            assert_eq!(unjudged(&store), [Check::ConfidenceUnchanged], "{base:?}");
             assess_on(&store, TODAY);
             assert_eq!(unjudged(&store), NONE, "{base:?}");
         }
