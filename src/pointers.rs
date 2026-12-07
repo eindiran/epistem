@@ -38,7 +38,7 @@ fn is_pointer(before: &str, after: &str) -> bool {
 }
 
 /// The record ids that `line` points to.
-fn pointed(line: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn pointed(line: &str) -> impl Iterator<Item = &str> {
     NAME.captures_iter(line).filter_map(|found| {
         let (name, id) = (found.get(0)?, found.get(1)?);
         is_pointer(&line[..name.start()], &line[name.end()..]).then_some(id.as_str())
@@ -54,15 +54,20 @@ fn code_lines(text: &str) -> BTreeSet<usize> {
         .collect()
 }
 
-/// The pointers to records that are not among `ids`, in the files that git tracks in the
-/// repository at `repo` outside the store, `AGENTS.md`, and the paths in `skip`. A
-/// `staged` run reads the files from the index.
-pub(crate) fn check(
-    repo: &Path,
-    staged: bool,
-    ids: &BTreeSet<&str>,
-    skip: &[String],
-) -> Result<Vec<Finding>, Error> {
+/// A place where a file names a record as `epistem/<id>.md`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Pointer {
+    /// The file, relative to the repository root.
+    pub(crate) path: String,
+    /// The line in the file, counted from 1.
+    pub(crate) line: usize,
+    pub(crate) id: String,
+}
+
+/// Every pointer in the files that git tracks in the repository at `repo` outside the
+/// store, `AGENTS.md`, and the paths in `skip`, by file and line. A `staged` run reads
+/// the files from the index.
+pub(crate) fn scan(repo: &Path, staged: bool, skip: &[String]) -> Result<Vec<Pointer>, Error> {
     let pattern = format!("{STORE_DIR}/[a-z0-9-]+\\.md");
     let mut excluded = vec![
         format!(":(exclude,top){STORE_DIR}/"),
@@ -92,14 +97,15 @@ pub(crate) fn check(
         let Ok(number) = number.parse::<usize>() else {
             continue;
         };
-        for id in pointed(line).filter(|id| !ids.contains(id)) {
-            named.entry(path).or_default().push((number, id));
-        }
+        named
+            .entry(path)
+            .or_default()
+            .extend(pointed(line).map(|id| (number, id)));
     }
 
-    let mut findings = Vec::new();
+    let mut pointers = Vec::new();
     for (path, mut names) in named {
-        if store::is_markdown(path) {
+        if !names.is_empty() && store::is_markdown(path) {
             let bytes = if staged {
                 git::blob_at(repo, "", path)?
             } else {
@@ -108,20 +114,38 @@ pub(crate) fn check(
             let code = code_lines(&String::from_utf8_lossy(&bytes.unwrap_or_default()));
             names.retain(|(number, _)| !code.contains(number));
         }
-        let mut reported = BTreeSet::new();
-        for (number, id) in names {
-            if reported.insert(id) {
-                findings.push(Finding::warning(
-                    Check::DanglingPointer,
-                    path,
-                    format!(
-                        "line {number} names `{STORE_DIR}/{id}.md`, and the store has no such record: correct the name, or write the record"
-                    ),
-                ));
-            }
-        }
+        pointers.extend(names.into_iter().map(|(line, id)| Pointer {
+            path: path.to_owned(),
+            line,
+            id: id.to_owned(),
+        }));
     }
-    Ok(findings)
+    Ok(pointers)
+}
+
+/// The pointers to records that are not among `ids`: one finding for each such record
+/// that a file names, at the first line that names it. See [`scan`] for the files.
+pub(crate) fn check(
+    repo: &Path,
+    staged: bool,
+    ids: &BTreeSet<&str>,
+    skip: &[String],
+) -> Result<Vec<Finding>, Error> {
+    let mut reported = BTreeSet::new();
+    Ok(scan(repo, staged, skip)?
+        .into_iter()
+        .filter(|pointer| !ids.contains(pointer.id.as_str()))
+        .filter(|pointer| reported.insert((pointer.path.clone(), pointer.id.clone())))
+        .map(|Pointer { path, line, id }| {
+            Finding::warning(
+                Check::DanglingPointer,
+                path,
+                format!(
+                    "line {line} names `{STORE_DIR}/{id}.md`, and the store has no such record: correct the name, or write the record"
+                ),
+            )
+        })
+        .collect())
 }
 
 #[cfg(test)]

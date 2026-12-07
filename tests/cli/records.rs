@@ -1329,3 +1329,71 @@ fn list_and_show_call_a_record_invalid_where_the_check_reports_an_error_in_it() 
         "{shown}"
     );
 }
+
+#[test]
+fn the_review_takes_for_a_pointer_what_the_check_takes_for_one() {
+    let repo = Repo::new();
+    repo.store();
+    repo.write("src/limits.py", "MAX_BATCH = 50\n");
+    // A name in prose or a comment points to a record. The same text after a quote
+    // mark, as the end of a longer path, or in a code block of a doc is data.
+    repo.write(
+        "src/worker.py",
+        "# The limit: epistem/in-a-comment.md\nopen(\"epistem/in-a-string.md\")\n",
+    );
+    repo.write(
+        "docs/limits.md",
+        "See epistem/in-prose.md and vendor/epistem/in-a-longer-path.md.\n\n```text\nepistem/in-a-code-block.md: error\n```\n",
+    );
+    repo.git(&["add", "src", "docs"]);
+    let ids = [
+        "in-a-code-block",
+        "in-a-comment",
+        "in-a-longer-path",
+        "in-a-string",
+        "in-prose",
+    ];
+    for id in ids {
+        repo.record(id, &source_stem("src/limits.py", "MAX_BATCH = 50"));
+    }
+    // A record that another one names in its text.
+    repo.write(
+        "epistem/in-a-record.md",
+        &record_text("in-a-record", "medium", "").replace(
+            "The claim of in-a-record.",
+            "It follows from epistem/in-prose.md.",
+        ),
+    );
+    repo.ok(&["index"]);
+
+    let review = repo.ok(&["list", "--review"]).stdout;
+    let unnamed: Vec<&str> = review
+        .lines()
+        .filter_map(|line| line.strip_prefix("  - nothing names `epistem/"))
+        .filter_map(|rest| rest.split_once(".md`").map(|(id, _)| id))
+        .collect();
+    assert_eq!(
+        unnamed,
+        [
+            "in-a-code-block",
+            "in-a-longer-path",
+            "in-a-record",
+            "in-a-string"
+        ],
+        "{review}"
+    );
+
+    // With the records gone, the check reports the same two names as pointers.
+    for id in ids {
+        fs::remove_file(repo.root.join(format!("epistem/{id}.md"))).unwrap();
+    }
+    repo.ok(&["index"]);
+    let dangling: Vec<String> = repo
+        .ok(&["check"])
+        .stdout
+        .lines()
+        .filter(|line| line.ends_with("[dangling-pointer]"))
+        .map(|line| line.split(": warning: ").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(dangling, ["docs/limits.md", "src/worker.py"]);
+}
