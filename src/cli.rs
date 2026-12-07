@@ -15,6 +15,7 @@ use crate::check;
 use crate::date;
 use crate::error::Error;
 use crate::finding::{Check, Severity};
+use crate::git;
 use crate::hook;
 use crate::index;
 use crate::init;
@@ -321,7 +322,10 @@ pub fn run(cli: &Cli) -> Result<ExitCode, Error> {
 
 fn discover(cli: &Cli) -> Result<Store, Error> {
     let start = match &cli.root {
-        Some(dir) => dir.clone(),
+        Some(dir) => {
+            git::work_on(dir)?;
+            dir.clone()
+        }
         None => std::env::current_dir().map_err(|source| Error::Read {
             path: PathBuf::from("."),
             source,

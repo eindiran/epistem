@@ -6487,3 +6487,86 @@ fn a_commit_that_git_cannot_look_up_is_a_failure_and_not_a_commit_that_is_absent
     }
     assert_eq!(repo.read("epistem/batch-limit.md"), before);
 }
+
+#[test]
+fn root_names_another_repository_than_the_one_whose_hook_runs_the_command() {
+    // The repository of the hook: a store that is not staged.
+    let repo = store_with_r();
+    repo.write("notes.txt", "a note\n");
+    repo.git(&["add", "notes.txt"]);
+    // The repository that `--root` names: a store that is committed.
+    let other = repo.base().join("other");
+    fs::create_dir_all(other.join("epistem")).unwrap();
+    let other_root = other.to_str().unwrap();
+    repo.git(&["init", "--quiet", "--initial-branch=main", other_root]);
+    let in_other = |args: &[&str]| repo.epistem(&[&["--root", other_root], args].concat());
+    assert_eq!(in_other(&["index"]).code, 0);
+    let created = in_other(&[
+        "new",
+        "elsewhere",
+        "--topic",
+        "a record of the other repository",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+    assert_eq!(created.code, 0, "{created:?}");
+    repo.git(&["-C", other_root, "add", "--all"]);
+    repo.git(&["-C", other_root, "commit", "--quiet", "--message", "store"]);
+
+    // What git gives a hook: in a linked worktree the repository and its index, and in
+    // the main worktree the index alone (`epistem/git-hook-environment.md`).
+    let git_dir = repo.root.join(".git");
+    let index = git_dir.join("index");
+    let hooks: [&[(&str, &str)]; 2] = [
+        &[
+            ("GIT_DIR", git_dir.to_str().unwrap()),
+            ("GIT_INDEX_FILE", index.to_str().unwrap()),
+        ],
+        &[("GIT_INDEX_FILE", index.to_str().unwrap())],
+    ];
+    for variables in hooks {
+        let staged = repo.epistem_with(&["--root", other_root, "check", "--staged"], variables);
+        assert_eq!(
+            (staged.code, staged.stdout.as_str(), staged.stderr.as_str()),
+            (0, "0 errors, 0 warnings\n", ""),
+            "{variables:?}"
+        );
+        let listed = repo.epistem_with(&["--root", other_root, "list"], variables);
+        assert_eq!(
+            listed.stdout,
+            "elsewhere  [hypothesis]  low  a record of the other repository\n"
+        );
+    }
+}
+
+#[test]
+fn root_in_the_repository_of_the_hook_keeps_the_index_of_the_commit() {
+    let repo = store_with_r();
+    // The index of the commit that is being made holds the store, as for
+    // `git commit --all`, and the repository's own index holds nothing.
+    let index = repo.root.join(".git/next-index.lock");
+    let index = index.to_str().unwrap();
+    let mut add = Command::new("git");
+    add.current_dir(&repo.root)
+        .args(["add", "epistem", "AGENTS.md"]);
+    repo.isolate(&mut add);
+    assert!(add.env("GIT_INDEX_FILE", index).status().unwrap().success());
+
+    let root = repo.root.to_str().unwrap();
+    let staged = ["--root", root, "check", "--staged"];
+    let from_the_hook = repo.epistem_with(&staged, &[("GIT_INDEX_FILE", index)]);
+    assert_eq!(
+        (from_the_hook.code, from_the_hook.stdout.as_str()),
+        (0, "0 errors, 0 warnings\n"),
+        "{from_the_hook:?}"
+    );
+    let by_hand = repo.epistem(&staged);
+    assert_eq!(
+        by_hand.stdout,
+        "the index holds no store files, so no record is part of the commit: run `git add epistem AGENTS.md`\n"
+    );
+}

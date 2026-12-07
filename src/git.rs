@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::Error;
 
@@ -20,6 +21,71 @@ pub(crate) fn describe(args: &[&str]) -> String {
     format!("git {}", args.join(" "))
 }
 
+/// The variables that tie git to one repository and its index: what
+/// `git rev-parse --local-env-vars` lists. A git hook gets them for the repository of its
+/// commit (`epistem/git-hook-environment.md`), and a git command that inherits them acts
+/// on that repository, whatever directory it is given.
+const LOCAL_ENV: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// Whether the git commands of this process run without the variables of [`LOCAL_ENV`].
+static WITHOUT_LOCAL_ENV: AtomicBool = AtomicBool::new(false);
+
+/// The git directory that git finds from `dir`, or from the current directory, when it
+/// finds one.
+fn git_dir(dir: Option<&Path>, with_local_env: bool) -> Result<Option<PathBuf>, Error> {
+    let mut command = Command::new("git");
+    if let Some(dir) = dir {
+        command.arg("-C").arg(dir);
+    }
+    command.args(["rev-parse", "--absolute-git-dir"]);
+    if !with_local_env {
+        for name in LOCAL_ENV {
+            command.env_remove(name);
+        }
+    }
+    let output = command.stdin(Stdio::null()).output().map_err(not_started)?;
+    let path = String::from_utf8_lossy(&output.stdout);
+    let path = path.trim_end_matches(['\r', '\n']);
+    Ok((output.status.success() && !path.is_empty()).then(|| PathBuf::from(path)))
+}
+
+/// Makes the git commands of this process work on the repository at `dir`, which the
+/// user named with `--root`, when the variables of [`LOCAL_ENV`] lead to another one.
+///
+/// A hook that runs `epistem --root <dir>` on a second repository would otherwise read
+/// the repository of the commit that ran the hook. In that repository itself the
+/// variables are kept: its `GIT_INDEX_FILE` is the index of the commit being made.
+pub(crate) fn work_on(dir: &Path) -> Result<(), Error> {
+    if !LOCAL_ENV
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+    {
+        return Ok(());
+    }
+    if let Some(named) = git_dir(None, true)?
+        && git_dir(Some(dir), false)? != Some(named)
+    {
+        WITHOUT_LOCAL_ENV.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
 fn command(dir: &Path, args: &[&str], variables: &[(&str, &str)]) -> Command {
     let mut command = Command::new("git");
     command
@@ -27,6 +93,11 @@ fn command(dir: &Path, args: &[&str], variables: &[(&str, &str)]) -> Command {
         .arg(dir)
         .args(args)
         .envs(variables.iter().copied());
+    if WITHOUT_LOCAL_ENV.load(Ordering::Relaxed) {
+        for name in LOCAL_ENV {
+            command.env_remove(name);
+        }
+    }
     // A hook has to keep its variables, which name the index of the commit. A unit test
     // must not: its repositories are its own.
     #[cfg(test)]
@@ -619,29 +690,10 @@ pub(crate) mod testing {
     use std::path::Path;
     use std::process::Command;
 
-    /// The variables that `git rev-parse --local-env-vars` lists.
-    pub(super) const LOCAL_ENV: [&str; 15] = [
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CONFIG",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_IMPLICIT_WORK_TREE",
-        "GIT_GRAFT_FILE",
-        "GIT_INDEX_FILE",
-        "GIT_NO_REPLACE_OBJECTS",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_PREFIX",
-        "GIT_SHALLOW_FILE",
-        "GIT_COMMON_DIR",
-    ];
-
-    /// Removes the variables of [`LOCAL_ENV`] from `command` and keeps the user's and the
-    /// system's git configuration out of it.
+    /// Removes the variables of [`LOCAL_ENV`](super::LOCAL_ENV) from `command` and keeps the
+    /// user's and the system's git configuration out of it.
     pub(crate) fn isolate(command: &mut Command) {
-        for name in LOCAL_ENV {
+        for name in super::LOCAL_ENV {
             command.env_remove(name);
         }
         command
@@ -674,7 +726,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{LOCAL_ENV, git, isolate};
+    use super::testing::{git, isolate};
     use super::*;
 
     #[test]
