@@ -2,6 +2,8 @@
 id = "quote-comparison"
 topic = "how a source quote is compared with its file: whole lines or whole words"
 confidence = "high"
+assessed = "2026-12-07"
+judged = "ab3f61bb4e3ef340"
 recheck = "Ask the owner whether the decision stands. For the rule, run cargo test --lib state:: and read the cases of the tests named a_quote_of_code and a_quote_of_prose."
 
 [[stem]]
@@ -29,15 +31,6 @@ quote = '''
 '''
 
 [[stem]]
-provenance = "source"
-path = "tests/cli.rs"
-quote = '''
-        ("MAX_BATCH = 50 if FAST else 5\n", "not whole lines of"),
-        ("MAX_BATCH = 500\n", "not in"),
-        ("OLD_MAX_BATCH = 50\n", "not in"),
-'''
-
-[[stem]]
 provenance = "measurement"
 instrument = "a script that compares each quote of a path with the lines of its file"
 method = "over the source stems of this store that have a path and a quote and no rev, on 2026-12-07"
@@ -46,6 +39,15 @@ uncertainty = "none, a count"
 samples = 1
 by = "agent"
 observed = "2026-12-07"
+
+[[stem]]
+provenance = "source"
+path = "tests/cli/refresh.rs"
+quote = '''
+        ("MAX_BATCH = 50 if FAST else 5\n", "not whole lines of"),
+        ("MAX_BATCH = 500\n", "not in"),
+        ("OLD_MAX_BATCH = 50\n", "not in"),
+'''
 +++
 
 A source quote has to be whole lines of a file that can change, and whole words of a .md

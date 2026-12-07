@@ -2,6 +2,8 @@
 id = "global-store-private-facts"
 topic = "where a fact goes that cannot be committed to a project's repository"
 confidence = "high"
+assessed = "2026-12-07"
+judged = "8e2f7144698e7ecb"
 recheck = "Ask the owner whether the decision stands. For the option: cargo test --test cli, then epistem --root <a store's directory> list from a directory outside that repository."
 
 [[stem]]
@@ -22,8 +24,18 @@ quote = '''
 '''
 
 [[stem]]
+provenance = "measurement"
+instrument = "epistem --root <the global store> list | wc -l"
+method = "count of the records in the owner's trial global store on 2026-12-05. Sessions in other repositories have written it with new, stem add, revise, assess, index, and check through --root since 2026-12-04"
+value = "18 records"
+uncertainty = "none, a count"
+samples = 1
+by = "agent"
+observed = "2026-12-05"
+
+[[stem]]
 provenance = "source"
-path = "tests/cli.rs"
+path = "tests/cli/records.rs"
 quote = '''
     let outside = repo.epistem_in(&elsewhere, &["list"]);
     assert_eq!(outside.code, 2, "{outside:?}");
@@ -34,16 +46,6 @@ quote = '''
     let rooted = repo.epistem_in(&elsewhere, &["--root", repo.root.to_str().unwrap(), "list"]);
     assert_eq!(rooted.stdout, listing);
 '''
-
-[[stem]]
-provenance = "measurement"
-instrument = "epistem --root <the global store> list | wc -l"
-method = "count of the records in the owner's trial global store on 2026-12-05. Sessions in other repositories have written it with new, stem add, revise, assess, index, and check through --root since 2026-12-04"
-value = "18 records"
-uncertainty = "none, a count"
-samples = 1
-by = "agent"
-observed = "2026-12-05"
 +++
 
 A fact that cannot be committed to a project's repository, such as a private host or a
