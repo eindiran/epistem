@@ -6,6 +6,7 @@ use std::io::Write;
 
 use jiff::civil::Date;
 
+use crate::date;
 use crate::edit::{Change, Table, Written};
 use crate::error::Error;
 use crate::record::Confidence;
@@ -22,6 +23,14 @@ pub(crate) fn assess(
 ) -> Result<(), Error> {
     let _lock = store.lock()?;
     let (text, before) = stem::load(store, id)?;
+    // A stem can be observed on a date that is tomorrow here, by a writer whose time
+    // zone is ahead. The judgment is not older than the evidence it judged.
+    let assessed = before
+        .record
+        .stems
+        .iter()
+        .filter_map(|stem| stem.text("observed").and_then(date::parse))
+        .fold(today, Date::max);
     let path = record_rel_path(id);
     let mut changes = Vec::new();
     if let Some(confidence) = confidence {
@@ -34,7 +43,7 @@ pub(crate) fn assess(
     }
     changes.push(Change::record_text(
         "assessed",
-        &today.to_string(),
+        &assessed.to_string(),
         "confidence",
     ));
     // Which stems were judged. The day alone is the same for a second judgment on it.
@@ -46,7 +55,7 @@ pub(crate) fn assess(
         &text,
         &changes,
         |record| {
-            record.assessed == Some(today)
+            record.assessed == Some(assessed)
                 && record.judged.as_deref() == Some(judged.as_str())
                 && confidence.is_none_or(|confidence| record.confidence == Some(confidence))
         },
@@ -59,7 +68,7 @@ pub(crate) fn assess(
         (_, Some(now)) => format!("`confidence` stays `{now}`"),
         (_, None) => "`confidence` is not set: give `--confidence <level>`".to_owned(),
     };
-    writeln!(out, "{path}: {value}, `assessed` is {today}").map_err(Error::Output)
+    writeln!(out, "{path}: {value}, `assessed` is {assessed}").map_err(Error::Output)
 }
 
 #[cfg(test)]

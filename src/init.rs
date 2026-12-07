@@ -55,6 +55,14 @@ pub(crate) fn init(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
             hook.display()
         ))?;
     }
+    // git-annex writes its hooks in the repository's own hooks directory.
+    if let Some(hooks) = git::config(root, "core.hooksPath")?
+        && !git::git_path(root, "hooks/pre-commit")?.is_file()
+    {
+        say(&format!(
+            "git reads its hooks from `{hooks}` (`core.hooksPath`), where git-annex did not add its pre-commit hook: add a pre-commit hook there with the line `{ANNEX_HOOK_COMMAND}`."
+        ))?;
+    }
     if !annex::dotfiles_enabled(root)? {
         annex::enable_dotfiles(root)?;
         // The setting on the git-annex branch loses to one in the clone's git config.

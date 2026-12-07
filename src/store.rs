@@ -151,22 +151,34 @@ pub(crate) fn replace_file(path: &Path, text: &str) -> Result<(), Error> {
         source,
     };
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let Ok(metadata) = fs::metadata(&target) else {
+    let metadata = fs::metadata(&target).ok();
+    if metadata.is_none() && fs::symlink_metadata(&target).is_ok() {
+        // A symbolic link to a file that does not exist yet. Writing through it makes
+        // that file, where a rename would put a file in place of the link.
         return fs::write(&target, text).map_err(write_error);
-    };
-    require_writable(&target).map_err(|error| match error {
-        // Named as the caller named it, which may be through a symbolic link.
-        Error::Write { source, .. } => write_error(source),
-        other => other,
-    })?;
+    }
+    if metadata.is_some() {
+        require_writable(&target).map_err(|error| match error {
+            // Named as the caller named it, which may be through a symbolic link.
+            Error::Write { source, .. } => write_error(source),
+            other => other,
+        })?;
+    }
     let dir = target.parent().unwrap_or(Path::new("."));
-    let mut temporary = tempfile::Builder::new()
-        .prefix(TEMPORARY_PREFIX)
-        .suffix(TEMPORARY_SUFFIX)
-        .tempfile_in(dir)
-        .map_err(write_error)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(TEMPORARY_PREFIX).suffix(TEMPORARY_SUFFIX);
+    // A temporary file is private to its owner. A file that is new gets the
+    // permissions that any new file gets, which the process's mask then narrows.
+    #[cfg(unix)]
+    if metadata.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut temporary = builder.tempfile_in(dir).map_err(write_error)?;
     temporary.write_all(text.as_bytes()).map_err(write_error)?;
-    fs::set_permissions(temporary.path(), metadata.permissions()).map_err(write_error)?;
+    if let Some(metadata) = metadata {
+        fs::set_permissions(temporary.path(), metadata.permissions()).map_err(write_error)?;
+    }
     temporary
         .persist(&target)
         .map_err(|err| write_error(err.error))?;
@@ -242,12 +254,37 @@ impl Store {
     /// limit of [`LOCK_TIMEOUT_ENV`] it fails. A command that waited in silence with no
     /// limit would look hung, and would hang whatever started it.
     pub(crate) fn lock(&self) -> Result<Lock, Error> {
+        let limit = lock_timeout(std::env::var(LOCK_TIMEOUT_ENV).ok().as_deref())?;
+        if let Some(lock) = self.lock_within(limit, true)? {
+            return Ok(lock);
+        }
+        let path = git::git_path(&self.root, LOCK_FILE)?;
+        Err(Error::Invalid(format!(
+            "the lock {} was still held after {} seconds: if no other epistem command is running, run the command again",
+            path.trim_prefix(&self.root).display(),
+            limit.as_secs()
+        )))
+    }
+
+    /// Takes the lock for a command that only reads, so that it does not read between
+    /// the two writes of another command: a record, then the block that lists it.
+    ///
+    /// The command reads without the lock when another one still holds it after
+    /// [`LOCK_NOTICE`], and where the lock file cannot be made, as in a repository that
+    /// cannot be written. What it then reports is at worst what it reported before
+    /// there was a lock to take.
+    pub(crate) fn lock_to_read(&self) -> Option<Lock> {
+        self.lock_within(LOCK_NOTICE, false).ok().flatten()
+    }
+
+    /// The lock, or `None` when another process still holds it after `limit`. With
+    /// `announce`, a wait of [`LOCK_NOTICE`] is said on standard error.
+    fn lock_within(&self, limit: Duration, announce: bool) -> Result<Option<Lock>, Error> {
         let path = git::git_path(&self.root, LOCK_FILE)?;
         let write_error = |source| Error::Write {
             path: path.clone(),
             source,
         };
-        let limit = lock_timeout(std::env::var(LOCK_TIMEOUT_ENV).ok().as_deref())?;
         let file = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -256,19 +293,16 @@ impl Store {
             .map_err(write_error)?;
         let shown = path.trim_prefix(&self.root).display();
         let started = Instant::now();
-        let mut announced = false;
+        let mut announced = !announce;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Lock { _file: file }),
+                Ok(()) => return Ok(Some(Lock { _file: file })),
                 Err(fs::TryLockError::WouldBlock) => {}
                 Err(fs::TryLockError::Error(source)) => return Err(write_error(source)),
             }
             let waited = started.elapsed();
             if waited >= limit {
-                return Err(Error::Invalid(format!(
-                    "the lock {shown} was still held after {} seconds: if no other epistem command is running, run the command again",
-                    limit.as_secs()
-                )));
+                return Ok(None);
             }
             if !announced && waited >= LOCK_NOTICE {
                 // Printed here and not returned, since it has to show while the command
@@ -474,6 +508,34 @@ impl RecordFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_file_is_written_in_one_step_with_the_permissions_of_a_new_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("new.md");
+        replace_file(&path, "content\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "content\n");
+        // Nothing is left of the temporary file that was renamed.
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let plain = temp.path().join("plain.md");
+            fs::write(&plain, "content\n").unwrap();
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode(&path), mode(&plain));
+
+            // A link to a file that does not exist yet stays a link.
+            let link = temp.path().join("link.md");
+            std::os::unix::fs::symlink("target.md", &link).unwrap();
+            replace_file(&link, "through\n").unwrap();
+            assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+            assert_eq!(
+                fs::read_to_string(temp.path().join("target.md")).unwrap(),
+                "through\n"
+            );
+        }
+    }
 
     #[test]
     fn records_load_sorted_and_other_files_are_left_out() {

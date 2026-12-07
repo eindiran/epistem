@@ -172,7 +172,7 @@ impl Repo {
 
     /// Runs `epistem` in `dir` with `input` on standard input, as an agent harness runs
     /// a hook.
-    fn epistem_fed(&self, dir: &Path, args: &[&str], input: &str) -> Run {
+    fn epistem_fed(&self, dir: &Path, args: &[&str], input: impl AsRef<[u8]>) -> Run {
         let mut command = Command::new(env!("CARGO_BIN_EXE_epistem"));
         command
             .current_dir(dir)
@@ -186,7 +186,7 @@ impl Repo {
             .stdin
             .take()
             .unwrap()
-            .write_all(input.as_bytes())
+            .write_all(input.as_ref())
             .unwrap();
         let output = child.wait_with_output().unwrap();
         Run {
@@ -2832,6 +2832,33 @@ fn artifact_add_writes_the_path_and_key_into_a_stem() {
 }
 
 #[test]
+fn artifact_add_takes_a_path_from_the_repository_root_in_any_directory() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    let measurement = artifact_stem("X", "Y").replace("artifact = \"X\"\nkey = \"Y\"\n", "");
+    repo.record("sleep-current", &measurement);
+    repo.add_artifact("sleep-current", b"capture bytes");
+    // The path that `epistem check` prints for an artifact that no stem cites.
+    let uncited = repo.ok(&["check"]);
+    let hint = format!("`epistem artifact add {ARTIFACT_PATH} --stem <n>`");
+    assert!(uncited.stdout.contains(&hint), "{uncited:?}");
+
+    repo.write("docs/notes.txt", "notes\n");
+    let added = repo.epistem_in(
+        &repo.root.join("docs"),
+        &["artifact", "add", ARTIFACT_PATH, "--stem", "1"],
+    );
+    assert_eq!(added.code, 0, "{added:?}");
+    assert!(
+        added
+            .stdout
+            .ends_with("wrote them into stem 1 of epistem/sleep-current.md\n"),
+        "{added:?}"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
 fn new_asks_for_what_a_record_needs_before_it_writes_anything() {
     let repo = Repo::new();
     repo.ok(&["init"]);
@@ -3561,6 +3588,134 @@ fn reading_the_store_does_not_write_the_index() {
     // The files are in a state in which `git diff` writes it.
     repo.git(&["diff", "--name-only", "HEAD"]);
     assert!(index() != before);
+}
+
+#[test]
+fn input_that_a_command_can_put_right_is_put_right() {
+    let repo = store_with_r();
+    repo.write("src/a.rs", "let a = 1;\n");
+    repo.git(&["add", "src"]);
+    // A path as a shell completes it.
+    repo.ok(&["stem", "add", "r", "source", "path=./src/a.rs", "lines=1"]);
+    // A count with a leading zero, which TOML does not take as a number.
+    repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "measurement",
+        "instrument=calipers",
+        "method=three readings",
+        "value=12.4 mm",
+        "uncertainty=0.05 mm",
+        "samples=03",
+        "by=agent",
+    ]);
+    let record = repo.read("epistem/r.md");
+    assert!(record.contains("path = \"src/a.rs\"\n"), "{record}");
+    assert!(record.contains("samples = 3\n"), "{record}");
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn output_that_is_not_text_is_not_recorded() {
+    let repo = store_with_r();
+    let before = repo.read("epistem/r.md");
+    let run = repo.epistem_fed(
+        &repo.root,
+        &["stem", "add", "r", "command", "run=dump"],
+        b"caf\xe9 au lait\n",
+    );
+    assert_eq!(run.code, 2, "{run:?}");
+    assert_eq!(
+        run.stderr,
+        "epistem: standard input is not UTF-8 text, so it cannot be recorded as it was printed: pipe it through a command that prints text, such as `xxd`\n"
+    );
+    assert_eq!(repo.read("epistem/r.md"), before);
+}
+
+#[test]
+fn a_judgment_is_dated_no_earlier_than_the_evidence() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    // Observed by a writer whose date is a day ahead of this one.
+    let stem = "\n[[stem]]\nprovenance = \"command\"\nrun = \"paylane limits\"\noutput = \"50\"\nobserved = \"2026-11-15\"\nexpires = \"2026-12-15\"\n";
+    repo.record("ahead", stem);
+    let assessed = repo.ok(&["assess", "ahead"]);
+    assert_eq!(
+        assessed.stdout,
+        "epistem/ahead.md: `confidence` stays `medium`, `assessed` is 2026-11-15\n"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn a_topic_with_whitespace_at_its_end_is_an_error() {
+    let repo = store_with_r();
+    let record = repo
+        .read("epistem/r.md")
+        .replace("topic = \"a topic\"", "topic = \"a topic \"");
+    repo.write("epistem/r.md", &record);
+    let run = repo.epistem(&["check"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(
+        run.stdout,
+        "epistem/r.md: error: `topic` starts or ends with whitespace: remove it [record-format]\n\
+         1 error, 0 warnings\n"
+    );
+}
+
+#[test]
+fn a_file_outside_the_repository_is_not_read() {
+    let repo = store_with_r();
+    let outside = repo.base().join("outside.txt");
+    fs::write(&outside, "a fact\n").unwrap();
+    std::os::unix::fs::symlink(&outside, repo.root.join("link.txt")).unwrap();
+    // No command writes such a stem, so the record is written by hand.
+    let digest = "0".repeat(64);
+    let stem = format!(
+        "\n[[stem]]\nprovenance = \"source\"\npath = \"link.txt\"\nsha256 = \"{digest}\"\n"
+    );
+    let record = repo
+        .read("epistem/r.md")
+        .replacen("+++\n\n", &format!("{stem}+++\n\n"), 1);
+    repo.write("epistem/r.md", &record);
+    let run = repo.epistem(&["check"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(
+        run.stdout,
+        "epistem/r.md: error: stem 1 (source): `link.txt` leads outside the repository through a symbolic link [stem-field]\n\
+         1 error, 0 warnings\n"
+    );
+}
+
+#[test]
+fn check_does_not_wait_long_for_a_command_that_holds_the_lock() {
+    let repo = store_with_r();
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(repo.root.join(".git/epistem.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let started = std::time::Instant::now();
+    let run = repo.ok(&["check"]);
+    assert_eq!(run.stdout, "0 errors, 0 warnings\n");
+    assert_eq!(run.stderr, "");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+#[test]
+fn init_says_when_git_reads_its_hooks_from_another_directory() {
+    let repo = Repo::new();
+    repo.git(&["config", "core.hooksPath", "tools/hooks"]);
+    let run = repo.ok(&["init"]);
+    assert!(
+        run.stdout.contains(
+            "git reads its hooks from `tools/hooks` (`core.hooksPath`), where git-annex did not add its pre-commit hook: add a pre-commit hook there with the line `git annex pre-commit .`.\n"
+        ),
+        "{run:?}"
+    );
 }
 
 #[test]

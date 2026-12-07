@@ -50,20 +50,24 @@ fn starts_block(word: &str) -> bool {
 
 /// The words of `line`, with a code span that has spaces in it as one word, so that a
 /// command or a setting stays on one line where a search finds it.
+/// The spacing inside a code span is kept: it can be part of what the span shows.
 fn words(line: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
     let mut in_span = false;
-    for word in line.split_whitespace() {
-        match words.last_mut() {
-            Some(last) if in_span => {
-                last.push(' ');
-                last.push_str(word);
-            }
-            _ => words.push(word.to_owned()),
-        }
-        if word.matches('`').count() % 2 == 1 {
+    for character in line.chars() {
+        if character == '`' {
             in_span = !in_span;
         }
+        if in_span || !character.is_whitespace() {
+            word.push(character);
+        } else if !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() {
+        // A span that is never closed runs to the end of the line.
+        words.push(word.trim_end().to_owned());
     }
     words
 }
@@ -250,6 +254,17 @@ pub(crate) fn create(
 mod tests {
     use super::*;
     use crate::record::{self, Value};
+
+    #[test]
+    fn a_code_span_is_one_word_with_its_spacing() {
+        assert_eq!(
+            words("Run  `git  diff   --stat`  twice,  then `ls`."),
+            ["Run", "`git  diff   --stat`", "twice,", "then", "`ls`."]
+        );
+        // A span that is never closed takes the rest of the line.
+        assert_eq!(words("see `a  b  "), ["see", "`a  b"]);
+        assert_eq!(words("   "), Vec::<String>::new());
+    }
 
     const TODAY: Date = Date::constant(2026, 11, 14);
 

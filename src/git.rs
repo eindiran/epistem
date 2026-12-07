@@ -425,6 +425,29 @@ pub(crate) fn blob_at(root: &Path, rev: &str, path: &str) -> Result<Option<Vec<u
     Ok(output.status.success().then_some(output.stdout))
 }
 
+/// The staged content of the file at `path`, or `None` when the index has no such file
+/// or its content is over `limit` bytes. The size is asked for first, so that a large
+/// file is not read to find that out.
+pub(crate) fn staged_bytes(
+    root: &Path,
+    path: &str,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, Error> {
+    let spec = format!(":{path}");
+    let size = run(root, &["cat-file", "-s", &spec])?;
+    let small = size.success
+        && size
+            .stdout
+            .trim()
+            .parse::<usize>()
+            .is_ok_and(|bytes| bytes <= limit);
+    if small {
+        blob_at(root, "", path)
+    } else {
+        Ok(None)
+    }
+}
+
 /// The message of the commit `rev`, or `None` when the clone has no such commit.
 pub(crate) fn commit_message(root: &Path, rev: &str) -> Result<Option<Vec<u8>>, Error> {
     let output = output(root, &["cat-file", "commit", rev], &[])?;

@@ -195,7 +195,16 @@ pub(crate) fn add(
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     require_store(store)?;
-    let source = absolute(file)?;
+    // `epistem check` names an artifact by its path from the repository root, which is
+    // not where the command has to be run.
+    let from_root = store.root().join(file);
+    let source = match absolute(file) {
+        Ok(source) if fs::symlink_metadata(&source).is_ok() => source,
+        _ if file.is_relative() && fs::symlink_metadata(&from_root).is_ok() => {
+            absolute(&from_root)?
+        }
+        from_here => from_here?,
+    };
     let metadata = fs::symlink_metadata(&source).map_err(|source_err| Error::Read {
         path: source.clone(),
         source: source_err,
