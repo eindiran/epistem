@@ -689,4 +689,200 @@ mod tests {
     fn the_argument_definitions_are_consistent() {
         Cli::command().debug_assert();
     }
+
+    /// Splits a shell command line at each character of `separators` that is outside
+    /// quotes. With `keep_quotes` the parts are as written, and without it the quotes are
+    /// taken off, as a shell does to a word.
+    fn split_outside_quotes(line: &str, separators: &[char], keep_quotes: bool) -> Vec<String> {
+        let mut parts = vec![String::new()];
+        let mut quote = None;
+        for character in line.chars() {
+            let part = parts.last_mut().expect("there is always a part");
+            match quote {
+                Some(open) if character == open => {
+                    quote = None;
+                    if keep_quotes {
+                        part.push(character);
+                    }
+                }
+                None if character == '"' || character == '\'' => {
+                    quote = Some(character);
+                    if keep_quotes {
+                        part.push(character);
+                    }
+                }
+                None if separators.contains(&character) => parts.push(String::new()),
+                _ => part.push(character),
+            }
+        }
+        parts
+    }
+
+    /// The `epistem` commands in a line of shell, which may pipe into one or chain it.
+    fn commands_in(line: &str) -> Vec<String> {
+        split_outside_quotes(line, &['|', '&', ';'], true)
+            .iter()
+            .map(|part| part.trim())
+            .filter(|part| part.split_whitespace().next() == Some("epistem"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The `epistem` command lines that a Markdown document shows, each with whether it
+    /// is an example to run as it stands: a line of a `bash` or `sh` block, or the entry
+    /// of a hook in a `yaml` or `json` block. A code span is not one, since it can name a
+    /// command without its arguments.
+    fn shown_commands(markdown: &str) -> Vec<(String, bool)> {
+        let mut commands = Vec::new();
+        let mut spans = |prose: &mut String| {
+            // Every second piece between backticks is a code span.
+            for span in prose.split('`').skip(1).step_by(2) {
+                commands.extend(
+                    commands_in(span)
+                        .into_iter()
+                        .map(|command| (command, false)),
+                );
+            }
+            prose.clear();
+        };
+        let mut examples = Vec::new();
+        let mut language = None;
+        let mut block = String::new();
+        let mut prose = String::new();
+        for line in markdown.lines() {
+            let text = line.trim_start();
+            if let Some(opened) = text.strip_prefix("```") {
+                if let Some(language) = language.take() {
+                    let shell = block.replace("\\\n", " ");
+                    for line in shell.lines() {
+                        let hook_entry = line
+                            .split_once("entry: ")
+                            .or_else(|| line.split_once("\"command\": \""))
+                            .map(|(_, entry)| entry.trim_end_matches(['"', ',']));
+                        match (language, hook_entry) {
+                            ("bash" | "sh", _) => examples.extend(commands_in(line)),
+                            ("yaml" | "json", Some(entry)) => examples.extend(commands_in(entry)),
+                            _ => {}
+                        }
+                    }
+                    block.clear();
+                } else {
+                    spans(&mut prose);
+                    language = Some(opened.trim());
+                }
+            } else if language.is_some() {
+                block.push_str(line);
+                block.push('\n');
+            } else if text.is_empty() {
+                spans(&mut prose);
+            } else {
+                // A code span can continue on the next line of its paragraph.
+                prose.push_str(text);
+                prose.push(' ');
+            }
+        }
+        spans(&mut prose);
+        commands.extend(examples.into_iter().map(|command| (command, true)));
+        commands
+    }
+
+    /// `command` with a value in the place of each `<placeholder>`.
+    fn filled_in(command: &str) -> String {
+        let mut filled = String::new();
+        let mut rest = command;
+        while let Some((before, after)) = rest.split_once('<')
+            && let Some((name, after)) = after.split_once('>')
+        {
+            filled.push_str(before);
+            filled.push_str(match name {
+                "n" => "1",
+                "level" => "low",
+                "provenance" => "command",
+                _ => "x",
+            });
+            rest = after;
+        }
+        filled + rest
+    }
+
+    /// The commands that `markdown` shows and the command line does not take.
+    fn not_taken(markdown: &str) -> Vec<String> {
+        use clap::error::ErrorKind;
+        shown_commands(markdown)
+            .into_iter()
+            // `epistem <command> --help` stands for every command.
+            .filter(|(command, _)| !command.contains("<command>"))
+            .filter(|(command, example)| {
+                let words = split_outside_quotes(&filled_in(command), &[' '], false);
+                let words = words.iter().filter(|word| !word.is_empty());
+                match Cli::try_parse_from(words).map_err(|error| error.kind()) {
+                    Ok(_) | Err(ErrorKind::DisplayHelp) => false,
+                    Err(
+                        ErrorKind::MissingRequiredArgument
+                        | ErrorKind::MissingSubcommand
+                        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand,
+                    ) => *example,
+                    Err(_) => true,
+                }
+            })
+            .map(|(command, _)| command)
+            .collect()
+    }
+
+    #[test]
+    fn a_command_that_the_command_line_does_not_take_is_found_in_a_doc() {
+        let doc = "Run `epistem list --stale`, then `make limits |\nepistem stem refresh r --accpt`.\n\
+                   `epistem new` and `epistem show <id>` are fine, and so is `epistem/config.toml`.\n\n\
+                   ```bash\nepistem new r\nmake limits | epistem stem refresh r 2 \\\n    --force\n\
+                   epistem check --staged || exit $?\nepistem revise r --claim \"A | B.\"\n```\n\n\
+                   ```yaml\n      entry: epistem check --stagd\n```\n\n\
+                   ```json\n  \"command\": \"epistem chek --agent-hook\",\n```\n";
+        assert_eq!(
+            not_taken(doc),
+            [
+                "epistem list --stale",
+                "epistem stem refresh r --accpt",
+                "epistem new r",
+                "epistem stem refresh r 2      --force",
+                "epistem check --stagd",
+                "epistem chek --agent-hook",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_docs_show_commands_that_the_command_line_takes() {
+        let docs = [
+            ("README.md", include_str!("../README.md")),
+            (
+                "documentation/checks.md",
+                include_str!("../documentation/checks.md"),
+            ),
+            (
+                "documentation/design.md",
+                include_str!("../documentation/design.md"),
+            ),
+            (
+                "documentation/hooks.md",
+                include_str!("../documentation/hooks.md"),
+            ),
+            ("agent/rule.md", include_str!("../agent/rule.md")),
+            (
+                "agent/skills/epistem/SKILL.md",
+                include_str!("../agent/skills/epistem/SKILL.md"),
+            ),
+            (
+                "agent/skills/epistemizer/SKILL.md",
+                include_str!("../agent/skills/epistemizer/SKILL.md"),
+            ),
+            ("src/agents_block.md", include_str!("agents_block.md")),
+        ];
+        let mut shown = 0;
+        for (name, text) in docs {
+            assert_eq!(not_taken(text), [] as [&str; 0], "{name}");
+            shown += shown_commands(text).len();
+        }
+        // Fewer would mean that the commands are no longer found in the docs.
+        assert!(shown >= 100, "{shown} commands");
+    }
 }

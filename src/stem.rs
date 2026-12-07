@@ -1214,4 +1214,104 @@ mod tests {
         assert_eq!(written("run", "3"), Written::Text("3".to_owned()));
         assert_eq!(written("unknown", "x"), Written::Text("x".to_owned()));
     }
+
+    #[test]
+    fn output_is_held_without_the_whitespace_at_its_line_ends() {
+        let cases = [
+            ("batch: 100\n", "batch: 100\n"),
+            ("batch: 100", "batch: 100"),
+            ("batch: 100  \nwindow: 10\t\n", "batch: 100\nwindow: 10\n"),
+            ("batch: 100\r\nwindow: 10\r\n", "batch: 100\nwindow: 10\n"),
+            // Whitespace inside a line and at its start is part of the output.
+            ("  batch:\t100\n", "  batch:\t100\n"),
+            ("one\n   \n\ntwo \n", "one\n\n\ntwo\n"),
+            ("", ""),
+        ];
+        for (output, held) in cases {
+            assert_eq!(tidy(output), held, "{output:?}");
+        }
+    }
+
+    /// The fields that `complete_fields` gives a stem of `provenance` made from `given`.
+    fn completed(provenance: Provenance, given: &[(&str, &str)]) -> Vec<(String, String)> {
+        // No file is read without `lines=` or `sha256=auto`.
+        let store = Store::at(std::path::PathBuf::from("/no-repository"));
+        let mut fields = given
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let today = date::parse("2026-11-14").unwrap();
+        complete_fields(&store, provenance, &mut fields, None, today).unwrap();
+        fields.into_iter().collect()
+    }
+
+    #[test]
+    fn a_new_stem_gets_the_dates_that_its_provenance_requires() {
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        assert_eq!(
+            completed(Provenance::Command, &[]),
+            [
+                pair("expires", "2026-12-14"),
+                pair("observed", "2026-11-14")
+            ]
+        );
+        // The evidence is as old as the day it was observed, whenever it is recorded.
+        assert_eq!(
+            completed(Provenance::Post, &[("observed", "2026-10-01")]),
+            [
+                pair("expires", "2026-10-31"),
+                pair("observed", "2026-10-01")
+            ]
+        );
+        assert_eq!(
+            completed(Provenance::Message, &[("expires", "2027-01-01")]),
+            [
+                pair("expires", "2027-01-01"),
+                pair("observed", "2026-11-14")
+            ]
+        );
+        // A document and a measurement are dated and do not expire.
+        for provenance in [Provenance::Document, Provenance::Measurement] {
+            assert_eq!(
+                completed(provenance, &[]),
+                [pair("observed", "2026-11-14")],
+                "{provenance}"
+            );
+        }
+        for provenance in [Provenance::Source, Provenance::Record] {
+            assert_eq!(completed(provenance, &[]), [], "{provenance}");
+        }
+    }
+
+    #[test]
+    fn fields_are_written_in_the_order_of_the_design_and_then_by_name() {
+        let fields = [
+            ("artifact", ".artifacts/r/sheet.pdf"),
+            ("locator", "table 4"),
+            ("observed", "2026-11-14"),
+            ("quote", "1.9 uA"),
+            ("revision", "1.8"),
+            ("title", "Product specification"),
+            ("url", "https://example.com/spec.pdf"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .into();
+        let names: Vec<String> = in_writing_order(Provenance::Document, &fields)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "provenance",
+                "title",
+                "revision",
+                "locator",
+                "quote",
+                "observed",
+                "artifact",
+                "url"
+            ]
+        );
+    }
 }

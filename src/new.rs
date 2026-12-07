@@ -5,8 +5,7 @@
 //! writer's judgment.
 
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
 
 use jiff::civil::Date;
 
@@ -16,7 +15,7 @@ use crate::edit;
 use crate::error::Error;
 use crate::provenance::{DEFAULT_EXPIRY_DAYS, FieldKind, Provenance, field_kind};
 use crate::record::{self, Confidence, FENCE, is_slug};
-use crate::store::{RecordFile, Store, record_rel_path};
+use crate::store::{self, RecordFile, Store, record_rel_path};
 
 #[derive(Debug)]
 pub(crate) struct Draft<'a> {
@@ -237,16 +236,9 @@ pub(crate) fn create(
     }
     let dir = store.dir();
     fs::create_dir_all(&dir).map_err(|source| Error::Write { path: dir, source })?;
-    let path = store.record_path(draft.id)?;
-    let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-            return Err(Error::Invalid(format!("{rel_path} already exists")));
-        }
-        Err(source) => return Err(Error::Write { path, source }),
-    };
-    file.write_all(text.as_bytes())
-        .map_err(|source| Error::Write { path, source })?;
+    if !store::create_file(&store.record_path(draft.id)?, &text)? {
+        return Err(Error::Invalid(format!("{rel_path} already exists")));
+    }
     Ok(rel_path)
 }
 
