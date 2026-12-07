@@ -344,11 +344,16 @@ pub(crate) fn add(
     if provenance == Provenance::Command && !fields.contains_key("output") {
         let output = input().ok_or_else(|| {
             invalid(
-                "a `command` stem needs the command's output: pipe it in, as in `<command> | epistem stem add ...`, or give `output=<text>`. epistem does not run the command"
+                "a `command` stem needs the command's output, and standard input had none: pipe it in, as in `<command> | epistem stem add ...`, or give `output=<text>`. A command that prints only on standard error needs `2>&1`. epistem does not run the command"
                     .to_owned(),
             )
         })?;
         fields.insert("output".to_owned(), output);
+    }
+    if provenance == Provenance::Command
+        && let Some(output) = fields.get_mut("output")
+    {
+        *output = tidy(output);
     }
 
     let _lock = store.lock()?;
@@ -685,17 +690,34 @@ struct Found {
     confirmed: bool,
 }
 
+/// `output` as a stem holds it: without the whitespace at the end of each line, which
+/// includes the carriage return of a Windows line ending. It cannot be seen, and a
+/// commit hook that trims it would change the evidence after it was judged.
+fn tidy(output: &str) -> String {
+    let mut tidy = output
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if output.ends_with('\n') {
+        tidy.push('\n');
+    }
+    tidy
+}
+
 /// Compares a `command` stem with `new`, the output the command printed now. `None` when
 /// the output differs and was not accepted, which is said on `out`.
 fn recheck_command(
     stem: &Stem,
     label: &str,
-    new: String,
+    new: &str,
     accept: bool,
     out: &mut dyn Write,
 ) -> Result<Option<Found>, Error> {
     let old = stem.text("output").unwrap_or_default();
-    if old.trim_end() == new.trim_end() {
+    let new = tidy(new);
+    // A stem written before the whitespace was left out can still hold some.
+    if tidy(old).trim_end() == new.trim_end() {
         say(out, &format!("{label}: the output is the same as recorded"))?;
         return Ok(Some(Found {
             fields: Vec::new(),
@@ -904,7 +926,7 @@ pub(crate) fn refresh(
     let output = if is_command {
         Some(input().ok_or_else(|| {
             invalid(format!(
-                "run the stem's command and pipe its output in, as in `<command> | epistem stem refresh {id} {number}`. epistem does not run the command"
+                "standard input had no output to compare with the stem: run the stem's command and pipe its output in, as in `<command> | epistem stem refresh {id} {number}`. A command that prints only on standard error needs `2>&1`. If it prints nothing now, the stem has no evidence left: correct the record. epistem does not run the command"
             ))
         })?)
     } else {
@@ -919,7 +941,7 @@ pub(crate) fn refresh(
     let label = stem.label(number - 1);
     let found = match (stem.provenance, output) {
         (Some(Provenance::Command), Some(output)) => {
-            recheck_command(stem, &label, output, accept, out)?
+            recheck_command(stem, &label, &output, accept, out)?
         }
         (Some(Provenance::Source), None) => {
             recheck_source(store, stem, &label, lines, accept, out)?

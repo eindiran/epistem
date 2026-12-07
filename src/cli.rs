@@ -213,7 +213,8 @@ enum StemCommand {
     ///
     /// A command stem reads the command's output from standard input unless `output=`
     /// is given, as in `git --version | epistem stem add <id> command run="git
-    /// --version"`. epistem does not run the command.
+    /// --version"`. epistem does not run the command. Whitespace at the end of a line
+    /// of the output is not recorded.
     ///
     /// `run` is the exact command line that printed the output, written so that it can
     /// be run again: nothing shortened, and no description in its place. One command

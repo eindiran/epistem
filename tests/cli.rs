@@ -3320,6 +3320,89 @@ fn a_file_inside_a_submodule_cannot_be_cited() {
     assert_eq!(repo.read("epistem/r.md"), before);
 }
 
+#[test]
+fn revise_keeps_windows_line_endings() {
+    let repo = store_with_r();
+    let record = repo.read("epistem/r.md").replace('\n', "\r\n");
+    repo.write("epistem/r.md", &record);
+    repo.ok(&[
+        "revise",
+        "r",
+        "--claim",
+        "First paragraph.\n\nSecond paragraph.",
+        "--reason",
+        "Low: read once.",
+    ]);
+    let text = repo.read("epistem/r.md");
+    assert!(!has_bare_line_feed(&text), "{text:?}");
+    assert!(
+        text.ends_with(
+            "+++\r\n\r\nFirst paragraph.\r\n\r\nSecond paragraph.\r\n\r\nLow: read once.\r\n"
+        ),
+        "{text:?}"
+    );
+
+    // One part alone keeps the other.
+    repo.ok(&["revise", "r", "--reason", "Low: read twice."]);
+    let text = repo.read("epistem/r.md");
+    assert!(!has_bare_line_feed(&text), "{text:?}");
+    assert!(
+        text.ends_with("Second paragraph.\r\n\r\nLow: read twice.\r\n"),
+        "{text:?}"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn whitespace_at_the_end_of_a_line_of_output_is_not_evidence() {
+    let repo = store_with_r();
+    let added = repo.epistem_fed(
+        &repo.root,
+        &["stem", "add", "r", "command", "run=x"],
+        "name   size  \r\nlimits  50\t\r\n",
+    );
+    assert_eq!(added.code, 0, "{added:?}");
+    let record = repo.read("epistem/r.md");
+    assert!(
+        record.contains("output = '''\nname   size\nlimits  50\n'''"),
+        "{record}"
+    );
+
+    // The same lines with other line endings, and with none of the padding, are the
+    // same output.
+    for again in ["name   size\nlimits  50\n", "name   size \t\r\nlimits  50"] {
+        let same = repo.epistem_fed(&repo.root, &["stem", "refresh", "r", "1"], again);
+        assert_eq!(same.code, 0, "{same:?}");
+        assert!(
+            same.stdout
+                .starts_with("stem 1 (command): the output is the same as recorded\n"),
+            "{same:?}"
+        );
+    }
+    assert_eq!(repo.read("epistem/r.md"), record);
+}
+
+#[test]
+fn an_empty_standard_input_is_said_to_be_empty() {
+    let repo = store_with_r();
+    let added = repo.epistem_fed(&repo.root, &["stem", "add", "r", "command", "run=x"], "");
+    assert_eq!(added.code, 2, "{added:?}");
+    assert_eq!(
+        added.stderr,
+        "epistem: a `command` stem needs the command's output, and standard input had none: pipe it in, as in `<command> | epistem stem add ...`, or give `output=<text>`. A command that prints only on standard error needs `2>&1`. epistem does not run the command\n"
+    );
+
+    repo.ok(&["stem", "add", "r", "command", "run=x", "output=o"]);
+    let before = repo.read("epistem/r.md");
+    let refreshed = repo.epistem_fed(&repo.root, &["stem", "refresh", "r", "1"], "");
+    assert_eq!(refreshed.code, 2, "{refreshed:?}");
+    assert_eq!(
+        refreshed.stderr,
+        "epistem: standard input had no output to compare with the stem: run the stem's command and pipe its output in, as in `<command> | epistem stem refresh r 1`. A command that prints only on standard error needs `2>&1`. If it prints nothing now, the stem has no evidence left: correct the record. epistem does not run the command\n"
+    );
+    assert_eq!(repo.read("epistem/r.md"), before);
+}
+
 /// Whether `text` has a line feed that no carriage return precedes.
 fn has_bare_line_feed(text: &str) -> bool {
     text.replace("\r\n", "").contains('\n')
