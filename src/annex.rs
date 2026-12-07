@@ -1,7 +1,9 @@
-//! Wraps git-annex, which stores artifact content. Every operation runs `git annex`.
-//! Nothing here reads or writes git-annex's own files.
+//! Wraps git-annex, which stores artifact content. Every operation runs `git annex`,
+//! except the two that tell an annexed file without its content by what the work tree
+//! has in its place. Nothing here reads or writes git-annex's own files.
 
 use std::fmt;
+use std::fs;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -284,6 +286,30 @@ pub(crate) fn get(root: &Path, path: &str) -> Result<(), Error> {
         }),
         None => Ok(()),
     }
+}
+
+/// How the small text file starts that stands for the content of an unlocked annexed
+/// file: in the index, and in a work tree that does not have the content.
+const POINTER_PREFIX: &[u8] = b"/annex/objects/";
+
+/// The largest file that git-annex reads as such a pointer.
+const MAX_POINTER_BYTES: usize = 32 * 1024;
+
+/// Whether `bytes` are a pointer to annexed content and not the content.
+pub(crate) fn is_pointer(bytes: &[u8]) -> bool {
+    bytes.starts_with(POINTER_PREFIX) && bytes.len() <= MAX_POINTER_BYTES
+}
+
+/// Whether `path` is the symbolic link of a locked annexed file whose content this
+/// clone does not have.
+pub(crate) fn is_link_without_content(path: &Path) -> bool {
+    fs::read_link(path).is_ok_and(|target| {
+        target
+            .as_os_str()
+            .as_encoded_bytes()
+            .windows(POINTER_PREFIX.len() - 1)
+            .any(|window| window == &POINTER_PREFIX[1..])
+    }) && !path.exists()
 }
 
 #[derive(Debug, PartialEq, Eq)]

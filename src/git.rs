@@ -1,5 +1,7 @@
 //! Runs `git` in a repository and reads the few things epistem needs from it.
 
+use std::collections::BTreeSet;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -18,26 +20,59 @@ pub(crate) fn describe(args: &[&str]) -> String {
     format!("git {}", args.join(" "))
 }
 
-fn output(
-    dir: &Path,
-    args: &[&str],
-    variables: &[(&str, &str)],
-) -> Result<std::process::Output, Error> {
+fn command(dir: &Path, args: &[&str], variables: &[(&str, &str)]) -> Command {
     let mut command = Command::new("git");
     command
         .arg("-C")
         .arg(dir)
         .args(args)
-        .envs(variables.iter().copied())
-        .stdin(Stdio::null());
+        .envs(variables.iter().copied());
     // A hook has to keep its variables, which name the index of the commit. A unit test
     // must not: its repositories are its own.
     #[cfg(test)]
     testing::isolate(&mut command);
-    command.output().map_err(|source| Error::Spawn {
+    command
+}
+
+fn not_started(source: std::io::Error) -> Error {
+    Error::Spawn {
         program: "git".to_owned(),
         source,
+    }
+}
+
+fn output(
+    dir: &Path,
+    args: &[&str],
+    variables: &[(&str, &str)],
+) -> Result<std::process::Output, Error> {
+    command(dir, args, variables)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(not_started)
+}
+
+/// Runs git with `input` on its standard input.
+fn output_given(dir: &Path, args: &[&str], input: &[u8]) -> Result<std::process::Output, Error> {
+    let mut child = command(dir, args, &[])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(not_started)?;
+    let stdin = child.stdin.take();
+    // git can print while it still reads. A pipe holds only so much, so the input is
+    // written while the output is read, or each side could wait for the other.
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if let Some(mut stdin) = stdin {
+                // git closes its end when it fails, and its exit status says that it did.
+                let _ = stdin.write_all(input);
+            }
+        });
+        child.wait_with_output()
     })
+    .map_err(not_started)
 }
 
 /// Fails only when git cannot be started.
@@ -154,12 +189,20 @@ pub(crate) fn tracked(root: &Path, paths: &[&str]) -> Result<Vec<Tracked>, Error
 }
 
 /// The files in the index that match one of the glob patterns `patterns`, which are
-/// relative to the repository root. `**/` matches any number of directories, none
-/// included.
-pub(crate) fn tracked_matching(root: &Path, patterns: &[&str]) -> Result<Vec<Tracked>, Error> {
+/// relative to the repository root, and are not at or under one of the paths in `skip`.
+/// `**/` matches any number of directories, none included.
+pub(crate) fn tracked_matching(
+    root: &Path,
+    patterns: &[&str],
+    skip: &[String],
+) -> Result<Vec<Tracked>, Error> {
     let specs: Vec<String> = patterns
         .iter()
         .map(|pattern| format!(":(top,glob){pattern}"))
+        .chain(
+            skip.iter()
+                .map(|path| format!(":(exclude,top,literal){path}")),
+        )
         .collect();
     let mut args = vec!["ls-files", "--stage", "-z", "--"];
     args.extend(specs.iter().map(String::as_str));
@@ -273,9 +316,12 @@ fn parse_tracked(stdout: &[u8]) -> Vec<Tracked> {
 pub(crate) fn intent_to_add(root: &Path, paths: &[&str]) -> Result<Vec<String>, Error> {
     // Against the index, the work tree file of such a path counts as added. A file
     // that is staged counts as modified at most, and an untracked one is not compared.
+    // `git diff` lists the same paths and can write the index
+    // (epistem/git-diff-writes-index.md).
     let mut args = vec![
         "--literal-pathspecs",
-        "diff",
+        "diff-files",
+        "--ita-invisible-in-index",
         "--name-only",
         "--diff-filter=A",
         "-z",
@@ -295,7 +341,39 @@ pub(crate) enum Ignored {
     Refused(String),
 }
 
-pub(crate) fn is_ignored(root: &Path, path: &str) -> Result<Ignored, Error> {
+/// What git says about each of `paths`, in their order. One git process answers for all
+/// of them, unless git refuses a path: it stops there, so each path is then asked about
+/// by itself.
+pub(crate) fn ignored(root: &Path, paths: &[&str]) -> Result<Vec<Ignored>, Error> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    let output = output_given(root, &["check-ignore", "--stdin", "-z"], &input)?;
+    // 0 when git ignores one of the paths, and 1 when it ignores none.
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return paths.iter().map(|path| is_ignored(root, path)).collect();
+    }
+    // git prints each ignored path as it was given.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let listed: BTreeSet<&str> = stdout.split('\0').collect();
+    Ok(paths
+        .iter()
+        .map(|path| {
+            if listed.contains(path) {
+                Ignored::Yes
+            } else {
+                Ignored::No
+            }
+        })
+        .collect())
+}
+
+fn is_ignored(root: &Path, path: &str) -> Result<Ignored, Error> {
     let output = run(root, &["check-ignore", "--", path])?;
     Ok(match output.code {
         // git prints the path when it is ignored.
@@ -367,23 +445,83 @@ fn message_of(commit: &[u8]) -> &[u8] {
 
 /// Tracked files under `pathspec` that differ from `rev`: in the index when `staged`,
 /// and in the work tree otherwise.
+///
+/// For the work tree the list can also hold a file whose timestamp changed and whose
+/// content did not. `git diff` leaves such a file out by reading it, and then writes
+/// the index, which a check must not do beside another git command
+/// (epistem/git-diff-writes-index.md).
 pub(crate) fn changed_since(
     root: &Path,
     rev: &str,
     pathspec: &str,
     staged: bool,
 ) -> Result<Vec<String>, Error> {
-    let mut args = vec!["diff", "--name-only", "-z"];
+    let mut args = vec![
+        "diff-index",
+        "--ita-invisible-in-index",
+        "--name-only",
+        "-z",
+    ];
     if staged {
         args.push("--cached");
     }
     args.extend([rev, "--", pathspec]);
-    let stdout = run_ok(root, &args)?;
-    Ok(stdout
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned)
+    Ok(nul_separated(&run_ok(root, &args)?))
+}
+
+/// The files that match one of the glob patterns `patterns` and were moved since `rev`,
+/// as the old path and the new one: in the index when `staged`, and in the work tree
+/// otherwise. git counts a file as moved when most of its content is the same.
+pub(crate) fn renamed_since(
+    root: &Path,
+    rev: &str,
+    patterns: &[&str],
+    staged: bool,
+) -> Result<Vec<(String, String)>, Error> {
+    let specs: Vec<String> = patterns
+        .iter()
+        .map(|pattern| format!(":(top,glob){pattern}"))
+        .collect();
+    let mut args = vec![
+        "diff-index",
+        "--find-renames",
+        "--diff-filter=R",
+        "--name-status",
+        "-z",
+    ];
+    if staged {
+        args.push("--cached");
+    }
+    args.extend([rev, "--"]);
+    args.extend(specs.iter().map(String::as_str));
+    // A status such as `R097`, the old path, and the new path, for each file.
+    let fields = nul_separated(&run_ok(root, &args)?);
+    Ok(fields
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|[_, old, new]| (old.clone(), new.clone()))
         .collect())
+}
+
+/// The id git would give `bytes` as an object: as the content of the file at `path`,
+/// after the conversions git applies to that path when it stores the file, or as they
+/// are when `path` is `None`. Nothing is written. `None` when git will not say, as for
+/// a conversion that `core.safecrlf` forbids.
+pub(crate) fn object_id(
+    root: &Path,
+    path: Option<&str>,
+    bytes: &[u8],
+) -> Result<Option<String>, Error> {
+    let at = path.map(|path| format!("--path={path}"));
+    let args = [
+        "hash-object",
+        at.as_deref().unwrap_or("--no-filters"),
+        "--stdin",
+    ];
+    let output = output_given(root, &args, bytes)?;
+    let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok((output.status.success() && !id.is_empty()).then_some(id))
 }
 
 /// The content of `path` (relative to the repository root) at `rev`, or `None` when the

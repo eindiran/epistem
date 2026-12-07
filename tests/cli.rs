@@ -1629,6 +1629,117 @@ fn the_staged_check_reads_an_annexed_file_that_a_stem_cites() {
 }
 
 #[test]
+fn an_annexed_file_without_its_content_is_a_warning() {
+    let repo = Repo::new();
+    repo.ok(&["init"]);
+    repo.write("data/model.bin", "model bytes");
+    repo.write("data/notes.txt", "a fact about the model\n");
+    repo.git(&[
+        "annex",
+        "add",
+        "--quiet",
+        "data/model.bin",
+        "data/notes.txt",
+    ]);
+    let digest = "9cb7487000bc86ac36ce83c4acfabe8878552be99572a6770f65ab1d048a5c48";
+    repo.record(
+        "model",
+        &format!(
+            "\n[[stem]]\nprovenance = \"source\"\npath = \"data/model.bin\"\nsha256 = \"{digest}\"\n\
+             \n[[stem]]\nprovenance = \"source\"\npath = \"data/notes.txt\"\nquote = \"a fact about the model\"\n"
+        ),
+    );
+    repo.commit_all("add the record");
+    // An unlocked annexed file is a text file that names the content, where the clone
+    // lacks it. A locked one is a symbolic link that leads nowhere.
+    repo.git(&["annex", "unlock", "--quiet", "data/notes.txt"]);
+    repo.commit_all("unlock the notes");
+    repo.git(&["annex", "drop", "--quiet", "--force", "data"]);
+
+    let missing = "epistem/model.md: warning: stem 1 (source): `data/model.bin` is an annexed file whose content is not in this clone, so the stem cannot be compared with it: get it with `git annex get data/model.bin` [content-missing]\n\
+                   epistem/model.md: warning: stem 2 (source): `data/notes.txt` is an annexed file whose content is not in this clone, so the stem cannot be compared with it: get it with `git annex get data/notes.txt` [content-missing]\n\
+                   0 errors, 2 warnings\n";
+    assert_eq!(repo.ok(&["check"]).stdout, missing);
+    assert_eq!(repo.ok(&["check", "--staged"]).stdout, missing);
+
+    let refresh = repo.epistem(&["stem", "refresh", "model", "1"]);
+    assert_eq!(refresh.code, 2, "{refresh:?}");
+    assert_eq!(
+        refresh.stderr,
+        "epistem: stem 1 (source): `data/model.bin` is an annexed file whose content is not in this clone, so the stem cannot be compared with it: get it with `git annex get data/model.bin`\n"
+    );
+    let quote = repo.epistem(&["stem", "refresh", "model", "2", "lines=1"]);
+    assert_eq!(quote.code, 2, "{quote:?}");
+    assert!(
+        quote
+            .stderr
+            .contains("get it with `git annex get data/notes.txt`"),
+        "{quote:?}"
+    );
+}
+
+#[test]
+fn a_digest_is_the_same_where_a_checkout_has_windows_line_endings() {
+    // The SHA-256 of each file as written here, with Unix line endings.
+    let table = "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470";
+    let other = "f2c863cb01af6905bf817e5fb5989ab7239fe88cd81c4e11246acd573197e900";
+    let repo = store_with_r();
+    repo.write("data/table.csv", "a,b\n1,2\n");
+    repo.git(&["add", "data"]);
+    repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=data/table.csv",
+        "sha256=auto",
+    ]);
+    assert!(repo.read("epistem/r.md").contains(table));
+    repo.commit_all("data");
+
+    // The file as a checkout with this setting writes it.
+    repo.git(&["config", "core.autocrlf", "true"]);
+    repo.write("data/table.csv", "a,b\r\n1,2\r\n");
+    for mode in [&["check"][..], &["check", "--staged"]] {
+        assert_eq!(repo.ok(mode).stdout, "0 errors, 0 warnings\n", "{mode:?}");
+    }
+    assert_eq!(
+        repo.ok(&["stem", "refresh", "r", "1"]).stdout,
+        "stem 1 (source): `data/table.csv` still matches\n"
+    );
+    // A digest taken in such a checkout is the one that every checkout finds, for a
+    // file that git has not seen yet as well.
+    repo.write("data/other.csv", "x,y\r\n3,4\r\n");
+    repo.ok(&[
+        "stem",
+        "add",
+        "r",
+        "source",
+        "path=data/other.csv",
+        "sha256=auto",
+    ]);
+    assert!(repo.read("epistem/r.md").contains(other));
+
+    // Other content is still a difference.
+    repo.write("data/table.csv", "a,b\r\n1,3\r\n");
+    let changed = repo.epistem(&["check"]);
+    assert_eq!(changed.code, 1, "{changed:?}");
+    assert!(
+        changed.stdout.starts_with(
+            "epistem/r.md: error: stem 1 (source): the SHA-256 of `data/table.csv` is now "
+        ),
+        "{changed:?}"
+    );
+
+    // Where git stores the file as it is, its line endings are content.
+    repo.git(&["config", "--unset", "core.autocrlf"]);
+    repo.write("data/table.csv", "a,b\r\n1,2\r\n");
+    let kept = repo.epistem(&["check"]);
+    assert_eq!(kept.code, 1, "{kept:?}");
+    assert_eq!(kept.checks()[0], "source-drift", "{kept:?}");
+}
+
+#[test]
 fn a_repository_without_a_store_passes_the_check() {
     let repo = Repo::new();
     let message = "no epistem store here: there is no `epistem/` directory\n";
@@ -3321,6 +3432,138 @@ fn a_file_inside_a_submodule_cannot_be_cited() {
 }
 
 #[test]
+fn check_asks_git_once_which_cited_files_it_ignores() {
+    let repo = store_with_r();
+    repo.write("src/a.rs", "let a = 1;\n");
+    repo.write("src/b.rs", "let b = 2;\n");
+    repo.write("notes/kept.txt", "a fact\n");
+    repo.git(&["add", "src", "notes"]);
+    for path in ["src/a.rs", "notes/kept.txt", "src/b.rs", "src/a.rs"] {
+        repo.ok(&[
+            "stem",
+            "add",
+            "r",
+            "source",
+            &format!("path={path}"),
+            "lines=1",
+        ]);
+    }
+    repo.write(".gitignore", "notes/\n");
+    repo.git(&["rm", "--quiet", "--cached", "notes/kept.txt"]);
+
+    let trace = repo.base().join("trace");
+    let run = repo.epistem_with(&["check"], &[("GIT_TRACE", trace.to_str().unwrap())]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(
+        run.stdout,
+        "epistem/r.md: error: stem 2 (source): `notes/kept.txt` is ignored by git, so no commit can hold it [stem-field]\n\
+         1 error, 0 warnings\n"
+    );
+    let asked = fs::read_to_string(&trace)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("check-ignore"))
+        .count();
+    assert_eq!(asked, 1);
+}
+
+#[test]
+fn a_cited_file_that_git_refuses_does_not_hide_the_others() {
+    let repo = store_with_r();
+    let git_in = |dir: &Path, args: &[&str]| {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(dir).args(args);
+        repo.isolate(&mut command);
+        assert!(command.output().unwrap().status.success(), "git {args:?}");
+    };
+    let sdk = repo.base().join("sdk");
+    fs::create_dir(&sdk).unwrap();
+    git_in(&sdk, &["init", "--quiet", "--initial-branch=main"]);
+    fs::write(sdk.join("limits.h"), "#define MAX_BATCH 50\n").unwrap();
+    git_in(&sdk, &["add", "limits.h"]);
+    git_in(&sdk, &["commit", "--quiet", "--message", "limits"]);
+    repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "--quiet",
+        "add",
+        sdk.to_str().unwrap(),
+        "vendor/sdk",
+    ]);
+    repo.write(".gitignore", "ignored.txt\n");
+    repo.write("ignored.txt", "a fact\n");
+    repo.write("kept.txt", "a fact\n");
+    repo.git(&["add", "kept.txt"]);
+
+    // No command writes such stems, so the record is written by hand.
+    let stem = |path: &str, quote: &str| {
+        format!("\n[[stem]]\nprovenance = \"source\"\npath = \"{path}\"\nquote = \"{quote}\"\n")
+    };
+    let stems = [
+        stem("ignored.txt", "a fact"),
+        stem("vendor/sdk/limits.h", "#define MAX_BATCH 50"),
+        stem("kept.txt", "a fact"),
+    ]
+    .concat();
+    let record = repo
+        .read("epistem/r.md")
+        .replacen("+++\n\n", &format!("{stems}+++\n\n"), 1);
+    repo.write("epistem/r.md", &record);
+
+    let run = repo.epistem(&["check"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(
+        lines[0],
+        "epistem/r.md: error: stem 1 (source): `ignored.txt` is ignored by git, so no commit can hold it [stem-field]"
+    );
+    assert!(
+        lines[1].starts_with(
+            "epistem/r.md: error: stem 2 (source): `vendor/sdk/limits.h` cannot be in a commit of this repository: git says \""
+        ),
+        "{run:?}"
+    );
+    assert_eq!(lines[2], "2 errors, 0 warnings", "{run:?}");
+}
+
+#[test]
+fn reading_the_store_does_not_write_the_index() {
+    let repo = store_with_r();
+    repo.write("docs/guide.md", &lines(10));
+    repo.write("src/a.rs", "let a = 1;\n");
+    repo.git(&["add", "docs", "src"]);
+    repo.ok(&["stem", "add", "r", "source", "path=src/a.rs", "lines=1"]);
+    repo.commit_all("store");
+    // git compares a file with the index by its timestamp first. After a change of the
+    // timestamp alone, a command that then reads the file may record the new one.
+    let earlier = std::time::UNIX_EPOCH + std::time::Duration::from_hours(400_000);
+    for path in ["epistem/r.md", "docs/guide.md", "src/a.rs", "AGENTS.md"] {
+        fs::File::options()
+            .write(true)
+            .open(repo.root.join(path))
+            .unwrap()
+            .set_modified(earlier)
+            .unwrap();
+    }
+    let index = || fs::read(repo.root.join(".git/index")).unwrap();
+    let before = index();
+    for command in [
+        &["check"][..],
+        &["check", "--staged"],
+        &["check", "--base", "HEAD"],
+        &["list"],
+        &["show", "r"],
+    ] {
+        repo.ok(command);
+        assert!(index() == before, "{command:?} wrote the index");
+    }
+    // The files are in a state in which `git diff` writes it.
+    repo.git(&["diff", "--name-only", "HEAD"]);
+    assert!(index() != before);
+}
+
+#[test]
 fn revise_keeps_windows_line_endings() {
     let repo = store_with_r();
     let record = repo.read("epistem/r.md").replace('\n', "\r\n");
@@ -4833,6 +5076,64 @@ fn a_doc_over_its_line_limit_is_an_error_when_it_is_new_or_grew() {
         cut.stdout.starts_with("tools/README.md: warning: "),
         "{cut:?}"
     );
+}
+
+#[test]
+fn a_doc_that_was_moved_is_compared_with_the_file_it_was() {
+    let repo = store_with_r();
+    repo.write("docs/long.md", &lines(260));
+    repo.commit_all("docs");
+    repo.git(&["mv", "docs/long.md", "docs/reference.md"]);
+    let moved = "docs/reference.md: warning: 260 lines, over the limit of 250 for a doc. It did not grow since HEAD, where it was `docs/long.md`, and adding to it is an error: ADVICE\n\
+                 0 errors, 1 warning\n"
+        .replace("ADVICE", DOC_ADVICE);
+    for mode in [&["check"][..], &["check", "--staged"]] {
+        assert_eq!(repo.ok(mode).stdout, moved, "{mode:?}");
+    }
+
+    repo.write("docs/reference.md", &lines(262));
+    let grown = repo.epistem(&["check"]);
+    assert_eq!(grown.code, 1, "{grown:?}");
+    let grew = "docs/reference.md: error: 262 lines, over the limit of 250 for a doc, up from 260 as `docs/long.md` at HEAD: ADVICE\n\
+                1 error, 0 warnings\n"
+        .replace("ADVICE", DOC_ADVICE);
+    assert_eq!(grown.stdout, grew);
+    // The index has the file as it was moved.
+    assert_eq!(repo.ok(&["check", "--staged"]).stdout, moved);
+
+    // A file with other content under a new name is a new file.
+    repo.write("docs/reference.md", &lines(260).replace("line", "another"));
+    let new = repo.epistem(&["check"]);
+    assert!(
+        new.stdout
+            .starts_with("docs/reference.md: error: a new file of 260 lines, "),
+        "{new:?}"
+    );
+}
+
+#[test]
+fn a_doc_under_a_skipped_path_has_no_line_limit() {
+    let repo = store_with_r();
+    repo.commit_all("store");
+    repo.write("vendor/lib/README.md", &lines(400));
+    repo.write("vendored.md", &lines(400));
+    repo.write("CHANGELOG.md", &lines(400));
+    repo.write("docs/long.md", &lines(260));
+    repo.write(
+        "epistem/config.toml",
+        "[docs]\nskip = [\"vendor/\", \"CHANGELOG.md\"]\n",
+    );
+    repo.git(&["add", "--all"]);
+    // A path is skipped whole, and a file that only starts with its name is not.
+    let rest = "docs/long.md: error: a new file of 260 lines, over the limit of 250 for a doc: ADVICE\n\
+                vendored.md: error: a new file of 400 lines, over the limit of 250 for a doc: ADVICE\n\
+                2 errors, 0 warnings\n"
+        .replace("ADVICE", DOC_ADVICE);
+    for mode in [&["check"][..], &["check", "--staged"]] {
+        let run = repo.epistem(mode);
+        assert_eq!(run.code, 1, "{mode:?}: {run:?}");
+        assert_eq!(run.stdout, rest, "{mode:?}");
+    }
 }
 
 #[test]

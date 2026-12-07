@@ -21,6 +21,7 @@ epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.
 | `stem-field` | A required stem field is missing, or a stem field is invalid | Error |
 | `source-drift` | A `source` stem's quote is not in what it cites, its hash differs, or its `absent` text is there | Error |
 | `commit-missing` | The clone does not have the commit of a `source` stem's `rev`, as in a shallow clone, so the stem is not compared | Warning, `Proposed` |
+| `content-missing` | The clone does not have the content of an annexed file that a `source` stem cites, so the stem is not compared | Warning, `Proposed` |
 | `premise-missing` | A `record` stem names a record that does not exist | Error |
 | `stem-expired` | A stem is past its `expires` date | Warning |
 | `document-copy` | A `document` stem has a `url` that ends in `.pdf` and no `artifact` | Warning, `Proposed` |
@@ -41,8 +42,8 @@ epistem/batch-limit.md: error: stem 1 (source): the quote is not in `src/limits.
 
 - A quote that is gone is an error so that the agent making the change rechecks the
   record in that change. An expired stem only warns, since a date passing is unrelated
-  to the commit being checked, and so does a commit that the clone lacks, since the
-  stem is not known to be wrong.
+  to the commit being checked, and so does a commit or the content of an annexed file
+  that the clone lacks, since the stem is not known to be wrong.
 - The secret scan matches private key blocks, passwords inside URLs, and the token
   formats of AWS, GitHub, Slack, Google, JSON Web Tokens, and keys with an `sk-` prefix.
   It has no rule for a generic `password = ...` assignment, which a quote of
@@ -72,7 +73,11 @@ starts with a dot. A staged run reads them from the index.
 
 - A `README.md` has at most 100 lines, and any other file 250.
 - A file over its limit that did not grow since `--base`, by default `HEAD`, is a
-  warning, so that a doc that was long already does not fail every run.
+  warning, so that a doc that was long already does not fail every run. A file that
+  was moved since is compared with the file it was there.
+- `skip` under `[docs]` in `epistem/config.toml` lists files and directories, relative
+  to the repository root, that have no limit: `skip = ["vendor/"]` for Markdown that
+  the repository holds and does not write.
 - A file with the line `<!-- epistem:ignore doc-size: <reason> -->` is exempt. The tag is
   for one procedure or reference that has to be read whole, where parts read in sequence
   would be worse than the length. A tag in a code block is an example.
