@@ -6487,3 +6487,151 @@ fn a_commit_that_git_cannot_look_up_is_a_failure_and_not_a_commit_that_is_absent
     }
     assert_eq!(repo.read("epistem/batch-limit.md"), before);
 }
+
+#[test]
+fn root_names_another_repository_than_the_one_whose_hook_runs_the_command() {
+    // The repository of the hook: a store that is not staged.
+    let repo = store_with_r();
+    repo.write("notes.txt", "a note\n");
+    repo.git(&["add", "notes.txt"]);
+    // The repository that `--root` names: a store that is committed.
+    let other = repo.base().join("other");
+    fs::create_dir_all(other.join("epistem")).unwrap();
+    let other_root = other.to_str().unwrap();
+    repo.git(&["init", "--quiet", "--initial-branch=main", other_root]);
+    let in_other = |args: &[&str]| repo.epistem(&[&["--root", other_root], args].concat());
+    assert_eq!(in_other(&["index"]).code, 0);
+    let created = in_other(&[
+        "new",
+        "elsewhere",
+        "--topic",
+        "a record of the other repository",
+        "--confidence",
+        "low",
+        "--recheck",
+        "c",
+        "--claim",
+        "C.",
+    ]);
+    assert_eq!(created.code, 0, "{created:?}");
+    repo.git(&["-C", other_root, "add", "--all"]);
+    repo.git(&["-C", other_root, "commit", "--quiet", "--message", "store"]);
+
+    // What git gives a hook: in a linked worktree the repository and its index, and in
+    // the main worktree the index alone (`epistem/git-hook-environment.md`).
+    let git_dir = repo.root.join(".git");
+    let index = git_dir.join("index");
+    let hooks: [&[(&str, &str)]; 2] = [
+        &[
+            ("GIT_DIR", git_dir.to_str().unwrap()),
+            ("GIT_INDEX_FILE", index.to_str().unwrap()),
+        ],
+        &[("GIT_INDEX_FILE", index.to_str().unwrap())],
+    ];
+    for variables in hooks {
+        let staged = repo.epistem_with(&["--root", other_root, "check", "--staged"], variables);
+        assert_eq!(
+            (staged.code, staged.stdout.as_str(), staged.stderr.as_str()),
+            (0, "0 errors, 0 warnings\n", ""),
+            "{variables:?}"
+        );
+        let listed = repo.epistem_with(&["--root", other_root, "list"], variables);
+        assert_eq!(
+            listed.stdout,
+            "elsewhere  [hypothesis]  low  a record of the other repository\n"
+        );
+    }
+}
+
+#[test]
+fn root_in_the_repository_of_the_hook_keeps_the_index_of_the_commit() {
+    let repo = store_with_r();
+    // The index of the commit that is being made holds the store, as for
+    // `git commit --all`, and the repository's own index holds nothing.
+    let index = repo.root.join(".git/next-index.lock");
+    let index = index.to_str().unwrap();
+    let mut add = Command::new("git");
+    add.current_dir(&repo.root)
+        .args(["add", "epistem", "AGENTS.md"]);
+    repo.isolate(&mut add);
+    assert!(add.env("GIT_INDEX_FILE", index).status().unwrap().success());
+
+    let root = repo.root.to_str().unwrap();
+    let staged = ["--root", root, "check", "--staged"];
+    let from_the_hook = repo.epistem_with(&staged, &[("GIT_INDEX_FILE", index)]);
+    assert_eq!(
+        (from_the_hook.code, from_the_hook.stdout.as_str()),
+        (0, "0 errors, 0 warnings\n"),
+        "{from_the_hook:?}"
+    );
+    let by_hand = repo.epistem(&staged);
+    assert_eq!(
+        by_hand.stdout,
+        "the index holds no store files, so no record is part of the commit: run `git add epistem AGENTS.md`\n"
+    );
+}
+
+#[test]
+fn list_and_show_call_a_record_invalid_where_the_check_reports_an_error_in_it() {
+    let repo = store_with_r();
+    repo.write(".gitignore", "ignored.txt\n");
+    repo.write("ignored.txt", "a fact\n");
+    repo.write("docs/Notes.txt", "a fact\n");
+    repo.git(&["add", ".gitignore", "docs"]);
+    // Each record reads as a complete one. What is wrong with it shows only beside the
+    // repository and the date: a file that no commit can hold, and a day to come.
+    repo.record("ignored", &source_stem("ignored.txt", "a fact"));
+    repo.record("misspelled", &source_stem("docs/notes.txt", "a fact"));
+    let later = command_stem("batch: 100", "2026-12-20").replace("2026-11-01", "2026-11-20");
+    repo.record("later", &later);
+    repo.record(
+        "rests-on-it",
+        "\n[[stem]]\nprovenance = \"record\"\nid = \"later\"\n",
+    );
+
+    let check = repo.epistem(&["check"]);
+    assert_eq!(check.code, 1, "{check:?}");
+    let ignored = "stem 1 (source): `ignored.txt` is ignored by git, so no commit can hold it";
+    let later =
+        "stem 1 (command): `observed` is 2026-11-20, more than a day after today (2026-11-14)";
+    let misspelled = "stem 1 (source): `docs/notes.txt` is spelled `docs/Notes.txt` in the repository: cite it under that name";
+    assert_eq!(
+        check.stdout,
+        format!(
+            "epistem/ignored.md: error: {ignored} [stem-field]\n\
+             epistem/later.md: error: {later} [stem-field]\n\
+             epistem/misspelled.md: error: {misspelled} [stem-field]\n\
+             3 errors, 0 warnings\n"
+        )
+    );
+
+    let invalid = "ignored  [invalid]  medium  topic of ignored\n\
+                   later  [invalid]  medium  topic of later\n\
+                   misspelled  [invalid]  medium  topic of misspelled\n";
+    assert_eq!(
+        repo.ok(&["list"]).stdout,
+        format!(
+            "{invalid}r  [hypothesis]  low  a topic\n\
+             rests-on-it  [needs-recheck]  medium  topic of rests-on-it\n"
+        )
+    );
+    assert_eq!(repo.ok(&["list", "--state", "invalid"]).stdout, invalid);
+    // The reason is the finding of the check.
+    for (id, reason) in [
+        ("ignored", ignored),
+        ("later", later),
+        ("misspelled", misspelled),
+    ] {
+        let shown = repo.ok(&["show", id]).stdout;
+        let head = format!("{id} [invalid] confidence: medium\n- {reason}\n\n+++\n");
+        assert!(shown.starts_with(&head), "{shown}");
+    }
+    let shown = repo.ok(&["show", "rests-on-it"]).stdout;
+    assert!(
+        shown.starts_with(
+            "rests-on-it [needs-recheck] confidence: medium\n\
+             - stem 1 (record): record `later` is invalid\n"
+        ),
+        "{shown}"
+    );
+}

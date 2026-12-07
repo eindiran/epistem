@@ -10,9 +10,10 @@ use crate::edit::Change;
 use crate::error::Error;
 use crate::git;
 use crate::index;
+use crate::layout::AGENTS_FILE;
 use crate::new::wrapped;
 use crate::stem;
-use crate::store::{self, AGENTS_FILE, Store, record_rel_path};
+use crate::store::{self, Store, record_rel_path};
 
 /// What to change in the record `id`. A field that is `None` stays as it is.
 #[derive(Debug, Clone, Copy)]

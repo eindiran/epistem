@@ -21,7 +21,8 @@ use crate::store::RecordFile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum State {
-    /// The file is not a well-formed record. `epistem check` says why.
+    /// The record has an error in its format or in a stem field. `epistem check` says
+    /// which.
     Invalid,
     /// The record is not grounded: it has no stems, or a `record` stem leads to a
     /// hypothesis or back to the record. A guess that has not been checked.
@@ -469,11 +470,21 @@ pub(crate) fn premise(stem: &Stem) -> Option<&str> {
 }
 
 /// Assesses every record in `files`, in the same order. `root` is the repository root,
-/// which `source` stems cite paths from.
-pub(crate) fn assess(root: &Path, files: &[RecordFile], today: Date) -> Vec<Assessment> {
+/// which `source` stems cite paths from. `errors` has, for each file, what makes its
+/// record invalid and does not show in the file alone. It can be shorter than `files`.
+pub(crate) fn assess(
+    root: &Path,
+    files: &[RecordFile],
+    errors: &[Vec<String>],
+    today: Date,
+) -> Vec<Assessment> {
     let mut assessments: Vec<Assessment> = files
         .iter()
-        .map(|file| assess_alone(root, file, today))
+        .enumerate()
+        .map(|(index, file)| {
+            let errors = errors.get(index).map_or(&[][..], Vec::as_slice);
+            assess_alone(root, file, errors, today)
+        })
         .collect();
     let position: BTreeMap<&str, usize> = files
         .iter()
@@ -621,7 +632,7 @@ fn leads_to(from: usize, target: usize, premises: &[Vec<(String, &str, Option<us
 }
 
 /// A record's state from its own stems, before premises are followed.
-fn assess_alone(root: &Path, file: &RecordFile, today: Date) -> Assessment {
+fn assess_alone(root: &Path, file: &RecordFile, errors: &[String], today: Date) -> Assessment {
     let parsed = match &file.parsed {
         Ok(parsed) => parsed,
         Err(message) => {
@@ -631,11 +642,12 @@ fn assess_alone(root: &Path, file: &RecordFile, today: Date) -> Assessment {
             };
         }
     };
-    if !parsed.issues.is_empty() {
+    if !parsed.issues.is_empty() || !errors.is_empty() {
         let reasons = parsed
             .issues
             .iter()
             .map(|issue| issue.message.clone())
+            .chain(errors.iter().cloned())
             .collect();
         return Assessment {
             state: State::Invalid,
@@ -701,7 +713,7 @@ mod tests {
     }
 
     fn states(root: &Path, files: &[RecordFile]) -> Vec<State> {
-        assess(root, files, TODAY)
+        assess(root, files, &[], TODAY)
             .into_iter()
             .map(|assessment| assessment.state)
             .collect()
@@ -819,7 +831,7 @@ mod tests {
             "fn send() {\n    if retries > 5 {\n        return Err(Timeout);\n    }\n}\n",
         )
         .unwrap();
-        let assessed = assess(dir.path(), &files, TODAY);
+        let assessed = assess(dir.path(), &files, &[], TODAY);
         assert_eq!(assessed[0].state, State::NeedsRecheck);
         assert_eq!(
             assessed[0].reasons,
@@ -829,7 +841,7 @@ mod tests {
         );
 
         fs::remove_file(&code).unwrap();
-        let assessed = assess(dir.path(), &files, TODAY);
+        let assessed = assess(dir.path(), &files, &[], TODAY);
         assert_eq!(
             assessed[0].reasons,
             [
@@ -859,7 +871,7 @@ mod tests {
         );
 
         fs::write(dir.path().join("part.step"), b"abd").unwrap();
-        let assessed = assess(dir.path(), &matching[..1], TODAY);
+        let assessed = assess(dir.path(), &matching[..1], &[], TODAY);
         assert_eq!(assessed[0].state, State::NeedsRecheck);
         assert!(
             assessed[0].reasons[0]
@@ -927,7 +939,7 @@ mod tests {
             record("today", &stem("2026-11-14")),
             record("yesterday", &stem("2026-11-13")),
         ];
-        let assessed = assess(dir.path(), &files, TODAY);
+        let assessed = assess(dir.path(), &files, &[], TODAY);
         assert_eq!(assessed[0].state, State::Supported);
         assert_eq!(assessed[1].state, State::NeedsRecheck);
         assert_eq!(
@@ -951,13 +963,45 @@ mod tests {
             record("r", "[[stem]]\nprovenance = \"record\"\n"),
             RecordFile::from_bytes("s".to_owned(), b"not a record\n"),
         ];
-        let assessed = assess(dir.path(), &files, TODAY);
+        let assessed = assess(dir.path(), &files, &[], TODAY);
         assert_eq!(assessed[0].state, State::Invalid);
         assert_eq!(
             assessed[0].reasons,
             ["stem 1 (record): missing required field `id`"]
         );
         assert_eq!(assessed[1].state, State::Invalid);
+    }
+
+    #[test]
+    fn an_error_that_the_caller_found_makes_the_record_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("limits.py"), "MAX_BATCH = 50\n").unwrap();
+        let files = [
+            record("base", &source_stem("limits.py", "MAX_BATCH = 50")),
+            record("rests-on-it", &premise_stem("base")),
+            record("other", &source_stem("limits.py", "MAX_BATCH = 50")),
+        ];
+        let supported = assess(dir.path(), &files, &[], TODAY);
+        assert!(
+            supported
+                .iter()
+                .all(|assessment| assessment.state == State::Supported),
+            "{supported:?}"
+        );
+
+        let found = "stem 1 (source): `limits.py` is ignored by git, so no commit can hold it";
+        // One list for each file, and a list that ends early names no error for the rest.
+        let errors = [vec![found.to_owned()]];
+        let assessed = assess(dir.path(), &files, &errors, TODAY);
+        assert_eq!(assessed[0].state, State::Invalid);
+        assert_eq!(assessed[0].reasons, [found]);
+        // A record that rests on an invalid one needs a recheck, as before.
+        assert_eq!(assessed[1].state, State::NeedsRecheck);
+        assert_eq!(
+            assessed[1].reasons,
+            ["stem 1 (record): record `base` is invalid"]
+        );
+        assert_eq!(assessed[2].state, State::Supported);
     }
 
     #[test]
@@ -969,7 +1013,7 @@ mod tests {
             record("top", &premise_stem("middle")),
             record("orphan", &premise_stem("deleted")),
         ];
-        let assessed = assess(dir.path(), &files, TODAY);
+        let assessed = assess(dir.path(), &files, &[], TODAY);
         let states: Vec<State> = assessed.iter().map(|assessment| assessment.state).collect();
         assert_eq!(
             states,
@@ -1004,7 +1048,7 @@ mod tests {
             record("sound", &premise_stem("evidence")),
             record("chained", &premise_stem("sound")),
         ];
-        let assessed = assess(dir.path(), &files, TODAY);
+        let assessed = assess(dir.path(), &files, &[], TODAY);
         let states: Vec<State> = assessed.iter().map(|assessment| assessment.state).collect();
         assert_eq!(
             states,
@@ -1038,7 +1082,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let stale_and_guess = format!("{}{}", source_stem("gone.rs", "x"), premise_stem("guess"));
         let files = [record("guess", ""), record("stale", &stale_and_guess)];
-        let assessed = assess(dir.path(), &files, TODAY);
+        let assessed = assess(dir.path(), &files, &[], TODAY);
         assert_eq!(assessed[1].state, State::NeedsRecheck);
         assert_eq!(
             assessed[1].reasons,
@@ -1055,7 +1099,7 @@ mod tests {
             RecordFile::from_bytes("broken".to_owned(), b"not a record\n"),
             record("conclusion", &premise_stem("broken")),
         ];
-        let assessed = assess(dir.path(), &files, TODAY);
+        let assessed = assess(dir.path(), &files, &[], TODAY);
         assert_eq!(assessed[1].state, State::NeedsRecheck);
         assert_eq!(
             assessed[1].reasons,
@@ -1075,7 +1119,7 @@ mod tests {
             record("r", &premise_stem("p")),
             record("outside", &premise_stem("a")),
         ];
-        let assessed = assess(dir.path(), &files, TODAY);
+        let assessed = assess(dir.path(), &files, &[], TODAY);
         for assessment in &assessed {
             assert_eq!(assessment.state, State::Hypothesis);
         }

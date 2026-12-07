@@ -3,14 +3,16 @@
 //! The block's wording is in `agents_block.md` and nowhere else. What each sentence did in
 //! the eval is in the `eval-*` records in `epistem/`.
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 
+use crate::config;
 use crate::edit;
 use crate::error::Error;
-use crate::store::{
-    AGENTS_FILE, RecordFile, STORE_DIR, Store, record_id, record_rel_path, replace_file,
-};
+use crate::finding::{Check, Finding};
+use crate::layout::{AGENTS_FILE, STORE_DIR};
+use crate::store::{RecordFile, Store, link_target, record_id, record_rel_path, replace_file};
 
 pub(crate) const BEGIN: &str = "<!-- epistem:begin -->";
 pub(crate) const END: &str = "<!-- epistem:end -->";
@@ -227,9 +229,125 @@ pub(crate) fn write(store: &Store) -> Result<Outcome, Error> {
     Ok(Outcome::Written)
 }
 
+/// [`write`], then a line on `out` that says whether the file changed.
+pub(crate) fn write_and_say(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
+    let message = match write(store)? {
+        Outcome::Written => format!("wrote the epistem block to {AGENTS_FILE}"),
+        Outcome::Unchanged => format!("the epistem block in {AGENTS_FILE} is up to date"),
+    };
+    writeln!(out, "{message}").map_err(Error::Output)
+}
+
+/// `epistem index`.
+pub(crate) fn index(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
+    let _lock = store.lock()?;
+    write_and_say(store, out)
+}
+
+/// The block that `epistem index` would write, when it has more lines than `max`. A
+/// warning: the limit is not measured, and a long index does not make a record wrong.
+pub(crate) fn check_size(files: &[RecordFile], max: usize) -> Vec<Finding> {
+    // A record without a usable topic has a finding of its own, and no block can be
+    // generated to count until it is fixed.
+    let Ok(lines) = lines(files) else {
+        return Vec::new();
+    };
+    let count = render(&lines).lines().count();
+    if count <= max {
+        return Vec::new();
+    }
+    vec![Finding::warning(
+        Check::Budget,
+        AGENTS_FILE,
+        format!(
+            "the epistem block is {count} lines, over the limit of {max}: delete or merge records that are no longer needed, or set a higher `index_lines` under `[budget]` in `{STORE_DIR}/{}`",
+            config::CONFIG_FILE
+        ),
+    )]
+}
+
+/// The block in `AGENTS.md` against what `epistem index` would write.
+pub(crate) fn check_block(files: &[RecordFile], agents: &str) -> Vec<Finding> {
+    // A record without a usable topic already has a finding, and no index can be
+    // generated to compare against until it is fixed.
+    let Ok(lines) = lines(files) else {
+        return Vec::new();
+    };
+    let message = match is_current(agents, &render(&lines)) {
+        Ok(true) => return Vec::new(),
+        Ok(false) => match current(agents) {
+            Ok(None) => match open_fence(agents) {
+                Some(line) => format!(
+                    "there is no epistem block outside the code fence that is opened on line {line} and never closed: close the fence, delete any block inside it, then run `epistem index`"
+                ),
+                None => "there is no epistem block: run `epistem index`".to_owned(),
+            },
+            _ => "the epistem block is out of date: run `epistem index`".to_owned(),
+        },
+        Err(message) => message,
+    };
+    vec![Finding::error(Check::IndexBlock, AGENTS_FILE, message)]
+}
+
+/// [`index_block`] for a staged run, where `files` and `agents` are from the index and
+/// `repo` is the work tree. The two can differ because one was staged without the other.
+/// `epistem index` would then write the block that the work tree already has, so the
+/// finding names the file to stage.
+pub(crate) fn check_staged_block(
+    files: &[RecordFile],
+    agents: &str,
+    repo: &Store,
+) -> Result<Vec<Finding>, Error> {
+    let found = check_block(files, agents);
+    let (false, Ok(lines), Ok(staged_block)) = (found.is_empty(), lines(files), current(agents))
+    else {
+        return Ok(found);
+    };
+    let staged: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
+    let not_staged: Vec<Finding> = staged_block
+        .map_or_default(listed)
+        .into_iter()
+        // A record added with `git add --intent-to-add` is one of these: the index
+        // names it and holds none of it.
+        .filter(|id| !staged.contains(id) && repo.has_record(id))
+        .map(|id| {
+            let path = record_rel_path(id);
+            let message = format!(
+                "the staged block lists `{id}`, and `{path}` is not staged: run `git add {path}`"
+            );
+            Finding::error(Check::IndexBlock, AGENTS_FILE, message)
+        })
+        .collect();
+    if !not_staged.is_empty() {
+        return Ok(not_staged);
+    }
+    if is_current(&read_agents(repo)?, &render(&lines)) != Ok(true) {
+        return Ok(found);
+    }
+    // Through a symbolic link the block is in the file that the link names, and that
+    // file is the one to stage.
+    let holder = link_target(repo.root(), AGENTS_FILE).unwrap_or_else(|| AGENTS_FILE.to_owned());
+    let message = match staged_block {
+        Some(_) => format!(
+            "the staged block does not match the staged records, and the block in the work tree does: run `git add {holder}`"
+        ),
+        None => format!(
+            "the index has no epistem block in `{AGENTS_FILE}`, and the block in the work tree matches the staged records: run `git add {holder}`"
+        ),
+    };
+    Ok(vec![Finding::error(
+        Check::IndexBlock,
+        AGENTS_FILE,
+        message,
+    )])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::finding::Severity;
+    use crate::finding::testing::summary;
+    use crate::store::testing::plain;
 
     fn sample_lines() -> Vec<String> {
         vec![
@@ -456,5 +574,63 @@ mod tests {
             err.to_string(),
             "epistem/broken.md: the file does not start with a `+++` front matter line"
         );
+    }
+
+    #[test]
+    fn the_block_is_a_warning_past_its_line_limit() {
+        let many: Vec<RecordFile> = (0..300).map(|n| plain(&format!("r{n}"))).collect();
+        let lines = render(&lines(&many).unwrap()).lines().count();
+        assert_eq!(check_size(&many, lines), []);
+        let over = check_size(&many, lines - 1);
+        assert_eq!(over.len(), 1);
+        assert_eq!(over[0].severity, Severity::Warning);
+        assert!(
+            over[0].message.starts_with(&format!(
+                "the epistem block is {lines} lines, over the limit of {}: ",
+                lines - 1
+            )),
+            "{over:?}"
+        );
+        // No block can be generated while a record has no topic.
+        let broken = [RecordFile::from_bytes(
+            "broken".to_owned(),
+            b"# no front matter\n",
+        )];
+        assert_eq!(check_size(&broken, 1), []);
+    }
+
+    #[test]
+    fn the_block_has_to_match_the_records() {
+        let files = [plain("r")];
+        let block = render(&lines(&files).unwrap());
+        assert_eq!(check_block(&files, &format!("# Agents\n\n{block}\n")), []);
+
+        let stale = render(&[]);
+        assert_eq!(
+            summary(&check_block(&files, &format!("{stale}\n"))),
+            [
+                "AGENTS.md: error: the epistem block is out of date: run `epistem index` [index-block]"
+            ]
+        );
+        assert_eq!(
+            summary(&check_block(&files, "# Agents\n")),
+            ["AGENTS.md: error: there is no epistem block: run `epistem index` [index-block]"]
+        );
+        let unclosed = format!("{BEGIN}\n");
+        assert_eq!(
+            summary(&check_block(&files, &unclosed)),
+            [
+                "AGENTS.md: error: AGENTS.md has `<!-- epistem:begin -->` without `<!-- epistem:end -->` [index-block]"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_block_is_not_compared_while_a_record_has_no_topic() {
+        let files = [RecordFile::from_bytes(
+            "broken".to_owned(),
+            b"# no front matter\n",
+        )];
+        assert_eq!(check_block(&files, ""), []);
     }
 }

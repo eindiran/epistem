@@ -4,10 +4,12 @@ use std::io::Write;
 
 use jiff::civil::Date;
 
+use crate::content;
 use crate::error::Error;
+use crate::layout::STORE_DIR;
 use crate::provenance::Provenance;
-use crate::state::{self, Assessment, State};
-use crate::store::{RecordFile, STORE_DIR, Store};
+use crate::state::{Assessment, State};
+use crate::store::{RecordFile, Store};
 
 /// One line per record: id, state, confidence, topic.
 pub(crate) fn list_line(file: &RecordFile, assessment: &Assessment) -> String {
@@ -88,7 +90,7 @@ pub(crate) fn list(
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     let files = store.load()?;
-    let assessments = state::assess(store.root(), &files, today);
+    let assessments = content::states(store.root(), &files, today)?;
     let mut printed = false;
     for (file, assessment) in files.iter().zip(&assessments) {
         let in_state = filter.state.is_none_or(|state| state == assessment.state);
@@ -109,7 +111,7 @@ pub(crate) fn list(
 pub(crate) fn show(store: &Store, id: &str, today: Date, out: &mut dyn Write) -> Result<(), Error> {
     // Every record is loaded, because a `record` stem's state depends on its premise.
     let files = store.load()?;
-    let assessments = state::assess(store.root(), &files, today);
+    let assessments = content::states(store.root(), &files, today)?;
     let Some(index) = files.iter().position(|file| file.file_id == id) else {
         return Err(Error::Invalid(format!(
             "no record `{id}`: `epistem list` shows the records"
@@ -136,7 +138,7 @@ mod tests {
 
     fn assessed(file: RecordFile) -> (RecordFile, Assessment) {
         let files = [file];
-        let assessment = state::assess(Path::new("."), &files, TODAY).remove(0);
+        let assessment = crate::state::assess(Path::new("."), &files, &[], TODAY).remove(0);
         let [file] = files;
         (file, assessment)
     }

@@ -28,5 +28,5 @@ same. In a live run it hit two records, and the writer changed confidence to get
 the check. assess now writes judged, a digest of the stems, which tells a judgment made
 after the change from one made before it.
 
-High: the live run reported both records, and the unit tests in src/check.rs reproduce
-the case.
+High: the live run reported both records, and the unit tests in src/confidence.rs
+reproduce the case.

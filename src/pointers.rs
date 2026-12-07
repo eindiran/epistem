@@ -16,7 +16,8 @@ use crate::error::Error;
 use crate::finding::{Check, Finding};
 use crate::git;
 use crate::index::Fences;
-use crate::store::{self, AGENTS_FILE, STORE_DIR};
+use crate::layout::{AGENTS_FILE, STORE_DIR};
+use crate::store::{self};
 
 /// `epistem/<id>.md`, capturing the id.
 static NAME: LazyLock<Regex> = LazyLock::new(|| {

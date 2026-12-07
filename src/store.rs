@@ -11,15 +11,8 @@ use std::time::{Duration, Instant};
 
 use crate::error::Error;
 use crate::git;
+use crate::layout::{AGENTS_FILE, ARTIFACTS_DIR, STORE_DIR};
 use crate::record::{self, Parsed};
-
-/// The store directory, relative to the repository root.
-pub(crate) const STORE_DIR: &str = "epistem";
-/// The artifact directory, relative to the store directory. The dot keeps `rg` and `fd`
-/// from returning binaries.
-pub(crate) const ARTIFACTS_DIR: &str = ".artifacts";
-/// The file that holds the generated block, relative to the repository root.
-pub(crate) const AGENTS_FILE: &str = "AGENTS.md";
 
 const RECORD_EXTENSION: &str = "md";
 
@@ -271,7 +264,9 @@ impl Store {
     /// writes it back holds the lock for all three steps. Without it, two commands at
     /// once would each write back their own change and one would be lost. A command
     /// takes the lock once: taking it a second time from the same process would wait
-    /// for itself.
+    /// for itself. So the function of each command takes it (`new::new`, `stem::add`),
+    /// and the steps those functions share (`stem::save`, `index::write`) are called
+    /// with it held.
     ///
     /// After [`LOCK_NOTICE`] the wait is announced on standard error, and after the
     /// limit of [`LOCK_TIMEOUT_ENV`] it fails. A command that waited in silence with no
@@ -525,6 +520,25 @@ impl RecordFile {
     pub(crate) fn stems(&self) -> &[record::Stem] {
         self.record()
             .map_or_default(|record| record.stems.as_slice())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::RecordFile;
+
+    /// A record file with the front matter of a complete record, `stems` in it, and
+    /// `body` below it.
+    pub(crate) fn record(id: &str, topic: &str, stems: &str, body: &str) -> RecordFile {
+        let text = format!(
+            "+++\nid = \"{id}\"\ntopic = \"{topic}\"\nconfidence = \"low\"\nrecheck = \"c\"\n{stems}+++\n\n{body}\n"
+        );
+        RecordFile::from_bytes(id.to_owned(), text.as_bytes())
+    }
+
+    /// A record file with no stems.
+    pub(crate) fn plain(id: &str) -> RecordFile {
+        record(id, "a topic", "", "A claim.")
     }
 }
 

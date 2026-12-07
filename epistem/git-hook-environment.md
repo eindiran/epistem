@@ -2,6 +2,8 @@
 id = "git-hook-environment"
 topic = "the repository variables git gives a commit hook, and what inherits them"
 confidence = "high"
+assessed = "2026-12-07"
+judged = "900a39d3d5df726a"
 recheck = "Run the run line of the command stem and compare what it prints with output. Only the first line, the version of git, should differ."
 
 [[stem]]
@@ -32,17 +34,27 @@ expires = "2027-12-07"
 provenance = "source"
 path = "src/git.rs"
 quote = '''
-    /// Removes the variables of [`LOCAL_ENV`] from `command` and keeps the user's and the
-    /// system's git configuration out of it.
+    /// Removes the variables of [`LOCAL_ENV`](super::LOCAL_ENV) from `command` and keeps the
+    /// user's and the system's git configuration out of it.
     pub(crate) fn isolate(command: &mut Command) {
-        for name in LOCAL_ENV {
+        for name in super::LOCAL_ENV {
             command.env_remove(name);
         }
         command
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1");
     }
+'''
 
+[[stem]]
+provenance = "source"
+path = "src/git.rs"
+quote = '''
+    if let Some(named) = git_dir(None, true)?
+        && git_dir(Some(dir), false)? != Some(named)
+    {
+        WITHOUT_LOCAL_ENV.store(true, Ordering::Relaxed);
+    }
 '''
 +++
 
@@ -54,7 +66,8 @@ the hook's repository, whatever directory it is given: git init makes no reposit
 that directory, and git add and git commit put a commit on the branch of the commit that
 ran the hook, which then fails. make test runs from such a hook, so every git command of
 the unit tests has the variables that git rev-parse --local-env-vars lists removed, as
-the integration tests and the measurement scripts do.
+the integration tests and the measurement scripts do. epistem --root leaves them out of
+its own git commands when they lead to another repository than the one it was given.
 
 High: measured with the script on the day recorded. The unit tests were also run once
 with these variables set for a scratch repository: with the removal they passed and left

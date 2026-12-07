@@ -12,7 +12,8 @@ use tempfile::TempDir;
 
 use crate::error::Error;
 use crate::git::{self, SYMLINK_MODE};
-use crate::store::{self, AGENTS_FILE, ARTIFACTS_DIR, STORE_DIR, Store};
+use crate::layout::{AGENTS_FILE, ARTIFACTS_DIR, STORE_DIR};
+use crate::store::{self, Store};
 
 /// A path added with `git add --intent-to-add` is in the index with no content, and the
 /// commit leaves it out, so it is left out here. A path whose merge is not resolved has

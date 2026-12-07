@@ -6,7 +6,8 @@ use std::io;
 
 use crate::budget::DEFAULT_MAX_INDEX_LINES;
 use crate::error::Error;
-use crate::store::{STORE_DIR, Store};
+use crate::layout::STORE_DIR;
+use crate::store::Store;
 
 /// The config file's name in the store directory.
 pub(crate) const CONFIG_FILE: &str = "config.toml";
