@@ -212,8 +212,11 @@ Which harness layouts load the block is in `epistem/agents-md-loading.md`.
 
 ## Limits
 
-- The store holds only what can be committed to its repository. A fact that cannot be,
-  such as a private host or a site's setup, has no place in it (`Decided`).
+- A store holds only what can be committed to its repository. A fact that cannot be,
+  such as a private host or a site's setup, goes in the user's global store when there
+  is one, and is otherwise not recorded (`Decided`). A global store is a store in a
+  private repository of its own, for findings that belong to no one project. `--root`
+  selects it for any command (`epistem/global-store-private-facts.md`).
 - The eval covered two models of one family on one harness and a synthetic project.
 - git-annex replaces a linked worktree's `.git` file with a symbolic link
   ([tip](https://git-annex.branchable.com/tips/Using_git-worktree_with_annex/)). The tests
@@ -230,6 +233,7 @@ Which harness layouts load the block is in `epistem/agents-md-loading.md`.
 | --- | --- |
 | Hypothesis as a record with no stems, or as a stem provenance | A record with no stems. `hypothesis` is rejected as a provenance |
 | The directory name, and stores in a monorepo | `epistem/` at the repository root, one store per repository |
+| A global store's location, a short flag for it, and loading its index in every session | No support beyond `--root <dir>` |
 | Default expiry periods per provenance | `stem add` writes 30 days for `message`, `post`, and `command`. No period is enforced |
 | Whether `check` scans for secrets itself or calls an existing scanner | A built-in scan with a short list of patterns |
 | Distribution | crates.io, published from a GitHub Release, and from a checkout by `cargo install` or pre-commit. No prebuilt binaries |

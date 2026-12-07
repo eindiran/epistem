@@ -113,7 +113,9 @@ epistem stem add <id> record id=<other-id>
   it differs from the documentation or adds to it, or the documentation had to be
   interpreted to get the fact
 - Task status, plans, and the steps taken. A result seen along the way is a finding
-- What cannot be committed to the repository, such as a private host or a site's setup
+- What cannot be committed to this repository, such as a private host or a site's setup.
+  It goes in the user's global store when your instructions name one: run the same
+  commands as `epistem --root <its directory> <command>`. Otherwise leave it out
 - Secrets. `epistem check` rejects text that looks like a credential
 
 ## Before finishing

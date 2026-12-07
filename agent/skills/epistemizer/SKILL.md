@@ -123,6 +123,7 @@ git ls-files -z -- . ':!*.md' ':!epistem/' | xargs -0 awk 'FNR==1{n=0} /^[ \t]*(
 | Usage, formats, invariants, procedures, and contracts with other programs that a user or caller needs | Keep it, in the shortest wording that still has the facts |
 | A claim whose evidence is out of reach: it needs hardware, a long run, or a system you cannot get to | A record with no stems, whose `--recheck` says what would settle it. Keep the doc's sentence where a procedure depends on it |
 | A project fact in `AGENTS.md` or `CLAUDE.md`, outside the epistem block | A record. The file keeps its instructions |
+| A finding that the owner keeps out of the repository | No record here. It goes in the owner's global store when their instructions name one (the `epistem` skill, "What not to record"), and is otherwise left out. List it in the report |
 | A comment that a tool or convention requires (`// SAFETY:`, a lint reason), or a line or two about a tool's documented behavior | Leave it |
 
 ## 4. Write the records
