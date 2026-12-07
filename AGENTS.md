@@ -65,6 +65,7 @@ on what it covers.
 - `epistem/quote-comparison.md`: how a source quote is compared with its file: whole lines or whole words
 - `epistem/stop-hook-live-runs.md`: what Claude Code did with the check as its Stop hook
 - `epistem/survey-store-size.md`: why the store has a size budget
+- `epistem/write-gate.md`: what a write command checks before it writes a record, and what counts as new
 
 Record what you learn while working on a task so that later agents do not have to
 rediscover it. A fact needs a record when it took investigation to establish or can stop

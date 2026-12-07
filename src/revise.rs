@@ -6,7 +6,7 @@ use std::io::Write;
 
 use jiff::civil::Date;
 
-use crate::edit::{self, Change};
+use crate::edit::Change;
 use crate::error::Error;
 use crate::git;
 use crate::index;
@@ -148,24 +148,20 @@ pub(crate) fn revise(
     } else {
         before.record.body.clone()
     };
-    let (edited, _) = edit::apply(&text, id, &changes, |record| {
-        topic.is_none_or(|topic| record.topic == topic)
-            && recheck.is_none_or(|recheck| record.recheck == recheck)
-            && record.body == body.trim()
-            && record.stems == before.record.stems
-    })
-    .map_err(|message| Error::Record {
-        path: path.clone(),
-        message,
-    })?;
-    stem::refuse_new_errors(
+    stem::save(
         store,
         id,
-        &edited,
+        &text,
+        &changes,
+        |record| {
+            topic.is_none_or(|topic| record.topic == topic)
+                && recheck.is_none_or(|recheck| record.recheck == recheck)
+                && record.body == body.trim()
+                && record.stems == before.record.stems
+        },
         today,
         &format!("{path} was not changed"),
     )?;
-    store.write(id, &edited)?;
 
     let mut say = |line: &str| writeln!(out, "{line}").map_err(Error::Output);
     say(&format!("changed {} of {path}", listed(&names)))?;

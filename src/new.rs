@@ -4,6 +4,7 @@
 //! until it is filled in. `confidence` is never given a default, because it is the
 //! writer's judgment.
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 
@@ -216,11 +217,12 @@ pub(crate) fn create(
         )));
     }
     if !skeleton {
-        let before = store.load()?;
-        if before.iter().all(|file| file.file_id != draft.id) {
-            let mut after = before.clone();
-            after.push(RecordFile::from_bytes(draft.id.to_owned(), text.as_bytes()));
-            let errors = check::introduced(store.root(), &before, &after, today)?;
+        let files = store.load()?;
+        if files.iter().all(|file| file.file_id != draft.id) {
+            let mut ids: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
+            ids.insert(draft.id);
+            let record = RecordFile::from_bytes(draft.id.to_owned(), text.as_bytes());
+            let errors = check::introduced(store.root(), &ids, None, &record, today)?;
             if !errors.is_empty() {
                 return Err(check::refusal(
                     &format!("{rel_path} was not created"),

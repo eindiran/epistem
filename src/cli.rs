@@ -330,10 +330,7 @@ fn discover(cli: &Cli) -> Result<Store, Error> {
 fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
     let store = discover(cli)?;
     match &cli.command {
-        Command::Init => {
-            let _lock = store.lock()?;
-            init::init(&store, out)?;
-        }
+        Command::Init => init::init(&store, out)?,
         Command::New {
             id,
             topic,
@@ -357,7 +354,6 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
         }
         Command::Stem { command } => return stem_command(&store, command, out),
         Command::Assess { id, confidence } => {
-            let _lock = store.lock()?;
             assess::assess(&store, id, *confidence, date::today()?, out)?;
         }
         Command::Revise {
@@ -405,7 +401,7 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
         Command::Artifact {
             command: ArtifactCommand::Add { file, record, stem },
         } => {
-            artifact::add(&store, file, record.as_deref(), *stem, out)?;
+            artifact::add(&store, file, record.as_deref(), *stem, date::today()?, out)?;
         }
         Command::Artifact {
             command: ArtifactCommand::Get { path },
