@@ -188,7 +188,8 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     };
     let artifacts_dir = format!("{STORE_DIR}/{ARTIFACTS_DIR}");
     let tracked = git::tracked(repo.root(), &[&artifacts_dir])?;
-    findings.extend(content_findings(&reading, &files, today)?);
+    let ids: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
+    findings.extend(content_findings(&reading, &files, &ids, today)?);
     findings.extend(misplaced(content)?);
     findings.extend(if staged {
         staged_index_block(&files, &agents, repo)?
@@ -201,7 +202,6 @@ pub(crate) fn run(repo: &Store, options: Options) -> Result<Outcome, Error> {
     findings.extend(confidence(repo.root(), &files, base, staged)?);
     let docs = doc_sizes(repo, snapshot.as_ref(), base)?;
     findings.extend(docs.findings);
-    let ids: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
     findings.extend(pointers::check(
         repo.root(),
         staged,
@@ -273,6 +273,7 @@ struct Reading<'a> {
 fn content_findings(
     reading: &Reading,
     files: &[RecordFile],
+    ids: &BTreeSet<&str>,
     today: Date,
 ) -> Result<Vec<Finding>, Error> {
     let mut findings = format(files);
@@ -280,7 +281,7 @@ fn content_findings(
     findings.extend(assessments(files, today));
     findings.extend(uncommittable(reading.repo, files)?);
     findings.extend(sources(reading, files));
-    findings.extend(premises(files));
+    findings.extend(premises(files, ids));
     findings.extend(expiry(files, today));
     findings.extend(document_copies(files));
     findings.extend(secret_scan(files));
@@ -288,13 +289,18 @@ fn content_findings(
     Ok(findings)
 }
 
-/// The errors that the store would have with the records `after` and does not have with
-/// the records `before`. A command that writes a record refuses when this is not empty.
-/// An error that was there before is not the command's to refuse over.
+/// The errors that a record would have as `after` and does not have as `before`, which
+/// is `None` for a record that is being created. A command that writes a record refuses
+/// when this is not empty. An error that was there before is not the command's to refuse
+/// over. `ids` are the records of the store, the written one among them, which a
+/// `record` stem can name.
+///
+/// No check of a record reads another record, so the other records are not checked here.
 pub(crate) fn introduced(
     root: &Path,
-    before: &[RecordFile],
-    after: &[RecordFile],
+    ids: &BTreeSet<&str>,
+    before: Option<&RecordFile>,
+    after: &RecordFile,
     today: Date,
 ) -> Result<Vec<Finding>, Error> {
     let reading = Reading {
@@ -304,14 +310,50 @@ pub(crate) fn introduced(
         // A stem that is not written yet has no number to refresh.
         hints: false,
     };
-    let old = content_findings(&reading, before, today)?;
-    Ok(content_findings(&reading, after, today)?
+    let errors = |file: &RecordFile| -> Result<Vec<Finding>, Error> {
+        Ok(
+            content_findings(&reading, std::slice::from_ref(file), ids, today)?
+                .into_iter()
+                // New evidence is newer than the judgment by its nature. The command that
+                // records it says to judge the confidence again, which `assess` then dates.
+                .filter(|finding| finding.check != CONFIDENCE_OUTDATED)
+                .filter(|finding| finding.severity == Severity::Error)
+                .collect(),
+        )
+    };
+    let mut old: BTreeMap<String, usize> = BTreeMap::new();
+    if let Some(before) = before {
+        for finding in errors(before)? {
+            *old.entry(without_positions(&finding)).or_default() += 1;
+        }
+    }
+    Ok(errors(after)?
         .into_iter()
-        // New evidence is newer than the judgment by its nature. The command that
-        // records it says to judge the confidence again, which `assess` then dates.
-        .filter(|finding| finding.check != CONFIDENCE_OUTDATED)
-        .filter(|finding| finding.severity == Severity::Error && !old.contains(finding))
+        .filter(|finding| match old.get_mut(&without_positions(finding)) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        })
         .collect())
+}
+
+/// What a finding says, with each number in its message left out. A write moves those
+/// numbers and the error stays the same one: the stems after a removed stem are numbered
+/// again, a file over its limit changes size, a line of the body moves down.
+fn without_positions(finding: &Finding) -> String {
+    let mut text = format!("{}\0{}\0", finding.check, finding.location);
+    let mut in_number = false;
+    for character in finding.message.chars() {
+        if !character.is_ascii_digit() {
+            text.push(character);
+        } else if !in_number {
+            text.push('#');
+        }
+        in_number = character.is_ascii_digit();
+    }
+    text
 }
 
 /// The error for a write that was refused: what was not done, then the findings that
@@ -486,8 +528,7 @@ fn has_stem_issues(file: &RecordFile) -> bool {
 }
 
 /// `record` stems that name a record that does not exist.
-fn premises(files: &[RecordFile]) -> Vec<Finding> {
-    let ids: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
+fn premises(files: &[RecordFile], ids: &BTreeSet<&str>) -> Vec<Finding> {
     stems(files)
         .filter_map(|(file, label, stem)| {
             let id = state::premise(stem)?;
@@ -1049,6 +1090,41 @@ mod tests {
     }
 
     #[test]
+    fn a_write_introduces_an_error_that_the_record_did_not_have_wherever_its_numbers_moved() {
+        let premise = |id: &str| format!("[[stem]]\nprovenance = \"record\"\nid = \"{id}\"\n");
+        let ids: BTreeSet<&str> = ["base", "r"].into();
+        let new_errors = |before: &str, after: &str| {
+            let before = record("r", "t", before, "A claim.");
+            let after = record("r", "t", after, "A claim.");
+            summary(&introduced(Path::new("."), &ids, Some(&before), &after, TODAY).unwrap())
+        };
+        let missing =
+            "epistem/r.md: error: stem 2 (record): record `gone` does not exist [premise-missing]";
+
+        // The error moves from stem 1 to stem 2 and is the same error.
+        let unchanged = new_errors(
+            &premise("gone"),
+            &format!("{}{}", premise("base"), premise("gone")),
+        );
+        assert_eq!(unchanged, Vec::<String>::new());
+        // A second stem with the same fault is one error more.
+        let twice = format!("{}{}", premise("gone"), premise("gone"));
+        assert_eq!(new_errors(&premise("gone"), &twice), [missing]);
+        // So is a fault of the same kind about something else.
+        let other = format!("{}{}", premise("gone"), premise("lost"));
+        assert_eq!(
+            new_errors(&premise("gone"), &other),
+            [missing.replace("gone", "lost")]
+        );
+        // A record that is being created has no errors to keep.
+        let created = record("r", "t", &premise("gone"), "A claim.");
+        assert_eq!(
+            summary(&introduced(Path::new("."), &ids, None, &created, TODAY).unwrap()),
+            [missing.replace("stem 2", "stem 1")]
+        );
+    }
+
+    #[test]
     fn malformed_records_and_stem_fields_are_separate_checks() {
         let files = [
             RecordFile::from_bytes("broken".to_owned(), b"# no front matter\n"),
@@ -1157,7 +1233,10 @@ mod tests {
             record("dangling", "t", &stem("removed"), "A claim."),
         ];
         assert_eq!(
-            summary(&premises(&files)),
+            summary(&premises(
+                &files,
+                &files.iter().map(|file| file.file_id.as_str()).collect()
+            )),
             [
                 "epistem/dangling.md: error: stem 1 (record): record `removed` does not exist [premise-missing]"
             ]

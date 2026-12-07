@@ -6,6 +6,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
+use jiff::civil::Date;
+
 use crate::annex;
 use crate::edit::{self, Change};
 use crate::error::Error;
@@ -189,6 +191,7 @@ pub(crate) fn add(
     file: &Path,
     record: Option<&str>,
     stem_number: Option<usize>,
+    today: Date,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     require_store(store)?;
@@ -255,12 +258,22 @@ pub(crate) fn add(
             Change::stem_text(number, "artifact", artifact),
             Change::stem_text(number, "key", &key),
         ];
-        stem::save(store, citing, &text, &changes, |record| {
-            record.stems.get(number - 1).is_some_and(|stem| {
-                stem.text("artifact") == Some(artifact.as_str())
-                    && stem.text("key") == Some(key.as_str())
-            })
-        })?;
+        // The file is annexed by now. A record that cannot take the two fields, such as
+        // one at its size limit, is left as it is, and the lines above say what to cite.
+        stem::save(
+            store,
+            citing,
+            &text,
+            &changes,
+            |record| {
+                record.stems.get(number - 1).is_some_and(|stem| {
+                    stem.text("artifact") == Some(artifact.as_str())
+                        && stem.text("key") == Some(key.as_str())
+                })
+            },
+            today,
+            &format!("stem {number} of {record_path} was not changed"),
+        )?;
         writeln!(out, "wrote them into stem {number} of {record_path}").map_err(Error::Output)?;
     }
     Ok(())

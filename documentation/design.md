@@ -202,9 +202,11 @@ Which harness layouts load the block is in `epistem/agents-md-loading.md`.
 ## Commands that write
 
 - A command that writes a record runs the checks on what it is about to write. It
-  refuses, with exit code 2 and nothing written, when the store would have an error that
-  it does not have now. `epistem new --draft` skips this, and `confidence-outdated` does
-  not block, since new evidence is newer than the judgment by its nature.
+  refuses, with exit code 2 and nothing written, when the record would have an error
+  that it does not have now. An error whose stem number, size, or line number moved is
+  the same error (`epistem/write-gate.md`). `epistem new --draft` skips this, and
+  `confidence-outdated` does not block, since new evidence is newer than the judgment by
+  its nature.
 - A writing command holds one lock for the store, `epistem.lock` in the git directory.
   A command that waits for it says so on standard error after 2 seconds, and exits with
   2 after 30 seconds or the number of seconds in `EPISTEM_LOCK_TIMEOUT`.

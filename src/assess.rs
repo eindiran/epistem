@@ -20,7 +20,9 @@ pub(crate) fn assess(
     today: Date,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
+    let _lock = store.lock()?;
     let (text, before) = stem::load(store, id)?;
+    let path = record_rel_path(id);
     let mut changes = Vec::new();
     if let Some(confidence) = confidence {
         changes.push(Change::Set {
@@ -38,13 +40,20 @@ pub(crate) fn assess(
     // Which stems were judged. The day alone is the same for a second judgment on it.
     let judged = state::evidence_digest(&before.record.stems);
     changes.push(Change::record_text("judged", &judged, "assessed"));
-    let after = stem::save(store, id, &text, &changes, |record| {
-        record.assessed == Some(today)
-            && record.judged.as_deref() == Some(judged.as_str())
-            && confidence.is_none_or(|confidence| record.confidence == Some(confidence))
-    })?;
+    let after = stem::save(
+        store,
+        id,
+        &text,
+        &changes,
+        |record| {
+            record.assessed == Some(today)
+                && record.judged.as_deref() == Some(judged.as_str())
+                && confidence.is_none_or(|confidence| record.confidence == Some(confidence))
+        },
+        today,
+        &format!("{path} was not assessed"),
+    )?;
 
-    let path = record_rel_path(id);
     let value = match (before.record.confidence, after.record.confidence) {
         (Some(was), Some(now)) if was != now => format!("`confidence` is `{now}` (was `{was}`)"),
         (_, Some(now)) => format!("`confidence` stays `{now}`"),
@@ -64,7 +73,10 @@ mod tests {
     #[test]
     fn assess_writes_the_day_and_the_digest_of_the_stems_it_judged() {
         let temp = tempfile::tempdir().unwrap();
-        let store = Store::at(temp.path().to_path_buf());
+        let root = temp.path().canonicalize().unwrap();
+        // The lock is in the git directory.
+        crate::git::testing::git(&root, &["init", "--quiet"]);
+        let store = Store::at(root);
         fs::create_dir(store.dir()).unwrap();
         let text = "+++\nid = \"r\"\ntopic = \"t\"\nconfidence = \"low\"\nrecheck = \"c\"\n\n[[stem]]\nprovenance = \"record\"\nid = \"other\"\n+++\n\nA claim.\n";
         store.write("r", text).unwrap();

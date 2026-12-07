@@ -5,7 +5,7 @@
 //! shows it and can refuse it. A tool that ran the `run` field of a record would run
 //! whatever a record holds, under its own name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 
@@ -39,19 +39,35 @@ pub(crate) fn load(store: &Store, id: &str) -> Result<(String, Parsed), Error> {
     Ok((text, parsed))
 }
 
-/// Applies `changes` to the record `id` and saves it when the result passes `holds`.
+/// Applies `changes` to the text of the record `id`. Fails when the result does not hold
+/// what the caller meant to write, which `holds` says.
+fn edited(
+    id: &str,
+    text: &str,
+    changes: &[Change],
+    holds: impl FnOnce(&Record) -> bool,
+) -> Result<(String, Parsed), Error> {
+    edit::apply(text, id, changes, holds).map_err(|message| Error::Record {
+        path: record_rel_path(id),
+        message,
+    })
+}
+
+/// Applies `changes` to the record `id` and saves the result, as every command that
+/// changes a record does. Nothing is written when the result does not pass `holds`, or
+/// when it would give the store an error that it does not have now. `what` says what was
+/// not done then.
 pub(crate) fn save(
     store: &Store,
     id: &str,
     text: &str,
     changes: &[Change],
     holds: impl FnOnce(&Record) -> bool,
+    today: Date,
+    what: &str,
 ) -> Result<Parsed, Error> {
-    let (edited, parsed) =
-        edit::apply(text, id, changes, holds).map_err(|message| Error::Record {
-            path: record_rel_path(id),
-            message,
-        })?;
+    let (edited, parsed) = edited(id, text, changes, holds)?;
+    refuse_new_errors(store, id, &edited, today, what)?;
     store.write(id, &edited)?;
     Ok(parsed)
 }
@@ -156,34 +172,21 @@ fn written(name: &str, value: &str) -> Written {
     }
 }
 
-/// The records of the store with the text of the record `id` replaced by `text`. The
-/// other records are kept as they were read, so that they give the findings they gave
-/// before.
-fn with_record(files: &[RecordFile], id: &str, text: &str) -> Vec<RecordFile> {
-    files
-        .iter()
-        .map(|file| {
-            if file.file_id == id {
-                RecordFile::from_bytes(file.file_id.clone(), text.as_bytes())
-            } else {
-                file.clone()
-            }
-        })
-        .collect()
-}
-
 /// Fails when writing `edited` as the record `id` would give the store an error that
 /// it does not have now. `what` says what was not done.
-pub(crate) fn refuse_new_errors(
+fn refuse_new_errors(
     store: &Store,
     id: &str,
     edited: &str,
     today: Date,
     what: &str,
 ) -> Result<(), Error> {
-    let before = store.load()?;
-    let after = with_record(&before, id, edited);
-    let errors = check::introduced(store.root(), &before, &after, today)?;
+    let files = store.load()?;
+    let mut ids: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
+    ids.insert(id);
+    let before = files.iter().find(|file| file.file_id == id);
+    let after = RecordFile::from_bytes(id.to_owned(), edited.as_bytes());
+    let errors = check::introduced(store.root(), &ids, before, &after, today)?;
     if errors.is_empty() {
         Ok(())
     } else {
@@ -374,13 +377,11 @@ pub(crate) fn add(
         record.stems.len() == number
             && record.stems.last().and_then(|stem| stem.provenance) == Some(provenance)
     };
-    let (edited, parsed) = edit::apply(&text, id, &[Change::AppendStem(ordered)], appended)
-        .map_err(|message| Error::Record {
-            path: path.clone(),
-            message,
-        })?;
+    let (edited, parsed) = edited(id, &text, &[Change::AppendStem(ordered)], appended)?;
     // A missing or invalid field, a quote that is not in its file, a premise that does
-    // not exist, a secret, a record over the size limit: none of it is written.
+    // not exist, a secret, a record over the size limit: none of it is written. The
+    // findings name the field at fault, so they come before the test that the stem
+    // reads back as given, which an unknown field also fails.
     refuse_new_errors(store, id, &edited, today, &not_added)?;
     let stem = &parsed.record.stems[number - 1];
     if !fields.iter().all(|(name, value)| holds(stem, name, value)) {
@@ -437,16 +438,15 @@ pub(crate) fn remove(
     };
     let mut kept = stems.clone();
     let removed = kept.remove(index);
-    let (edited, _) = edit::apply(&text, id, &[Change::RemoveStem(number)], |record| {
-        record.stems == kept
-    })
-    .map_err(|message| Error::Record {
-        path: path.clone(),
-        message,
-    })?;
-    let not_removed = format!("the stem was not removed from {path}");
-    refuse_new_errors(store, id, &edited, today, &not_removed)?;
-    store.write(id, &edited)?;
+    save(
+        store,
+        id,
+        &text,
+        &[Change::RemoveStem(number)],
+        |record| record.stems == kept,
+        today,
+        &format!("the stem was not removed from {path}"),
+    )?;
 
     say(
         out,
@@ -959,28 +959,24 @@ pub(crate) fn refresh(
         return Ok(true);
     }
     let path = record_rel_path(id);
-    let (edited, parsed) = edit::apply(&text, id, &changes, |edited| {
-        edited.stems.len() == record.stems.len()
-            && (!reassessed || edited.assessed == Some(today))
-            && edited.stems.get(number - 1).is_some_and(|stem| {
-                fields
-                    .iter()
-                    .all(|(name, text)| stem.text(name) == Some(text.as_str()))
-            })
-    })
-    .map_err(|message| Error::Record {
-        path: path.clone(),
-        message,
-    })?;
     // New output can hold a secret or take the record over its size limit.
-    refuse_new_errors(
+    let parsed = save(
         store,
         id,
-        &edited,
+        &text,
+        &changes,
+        |edited| {
+            edited.stems.len() == record.stems.len()
+                && (!reassessed || edited.assessed == Some(today))
+                && edited.stems.get(number - 1).is_some_and(|stem| {
+                    fields
+                        .iter()
+                        .all(|(name, text)| stem.text(name) == Some(text.as_str()))
+                })
+        },
         today,
         &format!("{label} of {path} was not changed"),
     )?;
-    store.write(id, &edited)?;
 
     let refreshed = &parsed.record.stems[number - 1];
     say_what_changed(out, id, refreshed, reassessed.then_some(today), confirmed)?;

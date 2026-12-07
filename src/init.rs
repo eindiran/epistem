@@ -28,6 +28,7 @@ fn hook_without_annex(root: &Path) -> Result<Option<PathBuf>, Error> {
 
 /// Each step is skipped when it is already done, so running it again is safe.
 pub(crate) fn init(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
+    let _lock = store.lock()?;
     let root = store.root();
     annex::require(root)?;
     let mut say = |message: &str| writeln!(out, "{message}").map_err(Error::Output);

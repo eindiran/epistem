@@ -3038,6 +3038,97 @@ fn a_file_that_changed_outside_the_quoted_lines_is_new_evidence_for_its_digest()
     assert_eq!(repo.epistem(&["check"]).checks(), ["confidence-unchanged"]);
 }
 
+#[test]
+fn an_error_that_a_write_only_moves_does_not_block_the_write() {
+    let repo = store_with_r();
+    repo.write("a.txt", "one\n");
+    repo.write("b.txt", "two\n");
+    repo.git(&["add", "a.txt", "b.txt"]);
+    repo.ok(&["stem", "add", "r", "source", "path=a.txt", "lines=1"]);
+    repo.ok(&["stem", "add", "r", "source", "path=b.txt", "lines=1"]);
+    repo.write("b.txt", "three\n");
+    let stale = |stem: usize| {
+        format!(
+            "epistem/r.md: error: stem {stem} (source): the quote is not in `b.txt`: quote the file again with `epistem stem refresh r {stem} lines=<n>-<m>` [source-drift]\n1 error, 0 warnings\n"
+        )
+    };
+    assert_eq!(repo.epistem(&["check"]).stdout, stale(2));
+
+    // Stem 2 becomes stem 1, and its error is not a new one.
+    let removed = repo.ok(&["stem", "remove", "r", "1"]);
+    assert!(
+        removed
+            .stdout
+            .starts_with("removed stem 1 (source) from epistem/r.md\n"),
+        "{removed:?}"
+    );
+    assert_eq!(repo.epistem(&["check"]).stdout, stale(1));
+    // A stem with a fault of its own is still refused beside it.
+    let before = repo.read("epistem/r.md");
+    let refused = repo.epistem(&["stem", "add", "r", "source", "path=a.txt", "quote=two"]);
+    assert_eq!(refused.code, 2, "{refused:?}");
+    assert_eq!(
+        refused.stderr,
+        "epistem: the stem was not added to epistem/r.md:\n\
+         epistem/r.md: error: stem 2 (source): the quote is not in `a.txt` [source-drift]\n"
+    );
+    assert_eq!(repo.read("epistem/r.md"), before);
+}
+
+#[test]
+fn a_record_over_its_size_limit_is_cut_in_steps() {
+    let repo = store_with_r();
+    let long = |words: usize| "word ".repeat(words).trim_end().to_owned();
+    let text = record_text("big", "low", "")
+        .replace("The claim of big.", &long(900))
+        .replace("The reason for the confidence.", &long(200));
+    repo.write("epistem/big.md", &text);
+    repo.ok(&["index"]);
+    let over = |run: &Run| {
+        assert_eq!(run.checks(), ["budget"], "{run:?}");
+        run.stdout.clone()
+    };
+    let first = over(&repo.epistem(&["check"]));
+
+    // Still over the limit, and smaller: the same error with another size.
+    repo.ok(&["revise", "big", "--reason", "Low: a guess."]);
+    let second = over(&repo.epistem(&["check"]));
+    assert_ne!(second, first);
+    repo.ok(&["revise", "big", "--claim", "A short claim."]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn assess_does_not_take_a_record_over_its_size_limit() {
+    let repo = store_with_r();
+    let base = record_text("full", "low", "");
+    // The two lines that `assess` writes are about 50 bytes.
+    let padding = "x".repeat(4090 - base.len());
+    let text = base.replace(
+        "The claim of full.",
+        &format!("The claim of full. {padding}"),
+    );
+    assert_eq!(text.len(), 4091);
+    repo.write("epistem/full.md", &text);
+    repo.ok(&["index"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    let refused = repo.epistem(&["assess", "full"]);
+    assert_eq!(refused.code, 2, "{refused:?}");
+    assert!(
+        refused.stderr.starts_with(
+            "epistem: epistem/full.md was not assessed:\nepistem/full.md: error: the file is 41"
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        refused
+            .stderr
+            .ends_with("over the limit of 4096 [budget]\n")
+    );
+    assert_eq!(repo.read("epistem/full.md"), text);
+}
+
 /// Whether `text` has a line feed that no carriage return precedes.
 fn has_bare_line_feed(text: &str) -> bool {
     text.replace("\r\n", "").contains('\n')
