@@ -943,19 +943,14 @@ fn stems_differ(before: &[Stem], after: &[Stem]) -> bool {
     state::evidence(before) != state::evidence(after)
 }
 
-/// Whether the record `now` holds a judgment of the stems it has: the digest that
-/// `epistem assess` wrote matches them. A date cannot show this for a record that was
-/// judged, changed, and judged again within one day.
-fn judged_as_it_is(now: &record::Record) -> bool {
-    now.judged
-        .as_deref()
-        .is_some_and(|judged| judged == state::evidence_digest(&now.stems))
-}
-
-/// Records whose stems differ from `base` while `confidence` and `assessed` are the same
-/// and `judged` does not match the stems, so nothing shows that the writer judged the
-/// confidence against the new stems. Adding `assessed` to a record that had none is a
-/// change.
+/// Records whose `confidence` was not judged against the stems they have now.
+///
+/// A record with `judged` is held to it: the digest that `epistem assess` wrote has to
+/// match the stems, whatever its dates and the record at `base` say. A date cannot show
+/// which stems were judged, since a record can be judged and changed again within one
+/// day (`epistem/judged-is-binding.md`). A record without `judged` is compared with
+/// `base`: its stems differ while `confidence` and `assessed` are the same. Adding
+/// `assessed` to a record that had none is a change.
 fn confidence(
     root: &Path,
     files: &[RecordFile],
@@ -963,20 +958,41 @@ fn confidence(
     staged: bool,
 ) -> Result<Vec<Finding>, Error> {
     let rev = base.unwrap_or(DEFAULT_BASE);
-    if !git::is_commit(root, rev)? {
-        return match base {
-            Some(_) => Err(Error::Invalid(format!("`{rev}` does not name a commit"))),
-            // A repository with no commits has nothing to compare against.
-            None => Ok(Vec::new()),
-        };
+    let has_base = git::is_commit(root, rev)?;
+    if !has_base && base.is_some() {
+        return Err(Error::Invalid(format!("`{rev}` does not name a commit")));
     }
-    let changed: BTreeSet<String> = git::changed_since(root, rev, STORE_DIR, staged)?
-        .into_iter()
-        .collect();
+    // A repository with no commits has nothing to compare against.
+    let changed: BTreeSet<String> = if has_base {
+        git::changed_since(root, rev, STORE_DIR, staged)?
+            .into_iter()
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut findings = Vec::new();
     for file in files {
         let path = file.rel_path();
         let Some(now) = file.record() else { continue };
+        let Some(confidence) = now.confidence else {
+            continue;
+        };
+        let again = format!(
+            "judge the confidence against the stems again, then run `epistem assess {}`, with `--confidence <level>` when the value changes",
+            file.file_id
+        );
+        if let Some(judged) = &now.judged {
+            if *judged != state::evidence_digest(&now.stems) {
+                findings.push(Finding::error(
+                    CONFIDENCE_UNCHANGED,
+                    path,
+                    format!(
+                        "its stems changed after `confidence` (`{confidence}`) was judged, since `judged` does not match them: {again}"
+                    ),
+                ));
+            }
+            continue;
+        }
         if !changed.contains(&path) {
             continue;
         }
@@ -986,18 +1002,15 @@ fn confidence(
         let Ok(before) = record::parse(&before_text, &file.file_id) else {
             continue;
         };
-        if let Some(confidence) = now.confidence
-            && before.record.confidence == Some(confidence)
+        if before.record.confidence == Some(confidence)
             && before.record.assessed == now.assessed
             && stems_differ(&before.record.stems, &now.stems)
-            && !judged_as_it_is(now)
         {
             findings.push(Finding::error(
                 CONFIDENCE_UNCHANGED,
                 path,
                 format!(
-                    "its stems changed since {rev} while `confidence` (`{confidence}`) and `assessed` did not: judge the confidence against the stems again, then run `epistem assess {}`, with `--confidence <level>` when the value changes",
-                    file.file_id
+                    "its stems changed since {rev} while `confidence` (`{confidence}`) and `assessed` did not: {again}"
                 ),
             ));
         }
@@ -1465,6 +1478,21 @@ mod tests {
         assess_on(&store, TODAY);
         change_output(&store, "90", "95");
         assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED]);
+    }
+
+    #[test]
+    fn a_judgment_that_a_stem_change_follows_fails_whatever_the_commit_holds() {
+        // The commit holds no judgment, or one of two weeks ago. After `assess` the date
+        // differs from the commit's either way, so the date cannot show the change.
+        for base in [None, Some("2026-11-01")] {
+            let (_temp, store) = committed(&judged_text("50", "2026-11-01", base));
+            assess_on(&store, TODAY);
+            assert_eq!(unjudged(&store), NONE, "{base:?}");
+            change_output(&store, "50", "80");
+            assert_eq!(unjudged(&store), [CONFIDENCE_UNCHANGED], "{base:?}");
+            assess_on(&store, TODAY);
+            assert_eq!(unjudged(&store), NONE, "{base:?}");
+        }
     }
 
     #[test]

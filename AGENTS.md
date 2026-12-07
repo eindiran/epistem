@@ -43,6 +43,7 @@ on what it covers.
 - `epistem/git-hook-environment.md`: the repository variables git gives a commit hook, and what inherits them
 - `epistem/global-store-private-facts.md`: where a fact goes that cannot be committed to a project's repository
 - `epistem/index-size-limit.md`: whether 250 lines is a good limit for the epistem block in AGENTS.md
+- `epistem/judged-is-binding.md`: why a record's judged digest is checked whatever its assessed date says
 - `epistem/live-run-command-stem-expiry.md`: how command stems written in one session expire
 - `epistem/live-run-doc-split.md`: why doc-size offers an exemption and advises against splitting a doc
 - `epistem/live-run-epistemizer-firmware.md`: what the third epistemizer conversion of a real repository produced
@@ -61,6 +62,7 @@ on what it covers.
 - `epistem/master-requires-ci.md`: the ruleset on master that requires the CI check
 - `epistem/pre-commit-hook-order.md`: the order of `git annex init` and `pre-commit install`
 - `epistem/pre-commit-try-repo.md`: whether the pre-commit framework can build and run the epistem-check hook
+- `epistem/quote-comparison.md`: how a source quote is compared with its file: whole lines or whole words
 - `epistem/stop-hook-live-runs.md`: what Claude Code did with the check as its Stop hook
 - `epistem/survey-store-size.md`: why the store has a size budget
 

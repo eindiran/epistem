@@ -87,8 +87,11 @@ and staleness rules are not.
 - Any stem may also carry `artifact` and `key`, given together, and any field the table
   lists for another provenance, such as `expires`. Any other field name is an error.
 - A `quote` is verbatim. `epistem check` compares a `source` quote with its file after
-  collapsing each run of whitespace to one space. `sha256` stands in for `quote` for a
-  file that cannot be quoted, and a stem with both is checked against both.
+  collapsing each run of whitespace to one space. In a file that can change the quote
+  has to be whole lines: text added to a quoted line is a change. In a `.md` or `.txt`
+  file, a file at a `rev`, and a commit message it has to be whole words, wherever the
+  lines break (`Decided`, `epistem/quote-comparison.md`). `sha256` stands in for `quote`
+  for a file that cannot be quoted, and a stem with both is checked against both.
 - `absent` is a text that the file of a `source` stem does not have, compared as a quote
   is. The stem no longer matches once the text is in the file (`Proposed`).
 - `rev` pins a `source` stem to a commit of the repository. `path` is read as that commit
@@ -129,10 +132,14 @@ and staleness rules are not.
   is an error (`epistem/eval-confidence-left-unchanged.md`). Adding `assessed` is a
   change. Reordering stems is not, and neither is a stem that differs only in `observed`
   and `expires`. A record that is not in the base is not compared.
-- A record whose `judged` matches its stems as they are passes that check (`Proposed`).
-  `assessed` is a day, so it stays the same when a record is judged, committed, changed,
-  and judged again within one. The digest leaves out stem order, `observed`, and
-  `expires`.
+- A record with `judged` is held to it and not compared with the base: it passes when
+  the digest matches its stems as they are, and fails when it does not, whatever
+  `assessed` says (`epistem/judged-is-binding.md`). `assessed` is a day, so it cannot
+  show that a record was judged and changed again within one. The digest leaves out
+  stem order, `observed`, and `expires`.
+- A recheck that confirms a stem moves `assessed` to that day only when the judgment
+  covers the record's stems: `judged` matches them, or without `judged` they are the
+  stems at `HEAD`.
 - `confidence-outdated`: `assessed` is before the `observed` of a stem. `source` and
   `record` stems have no `observed`, so only the comparison with the base covers them.
 

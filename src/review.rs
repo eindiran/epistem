@@ -29,7 +29,7 @@ fn pointers(
     let store_spec = format!(":(exclude,top){STORE_DIR}/");
     let agents_spec = format!(":(exclude,top){AGENTS_FILE}");
     let args = [
-        "grep",
+        "--no-line-number",
         "-h",
         "-o",
         "-E",
@@ -39,9 +39,7 @@ fn pointers(
         &store_spec,
         &agents_spec,
     ];
-    // git grep exits with 1 when nothing matches.
-    let output = git::run(store.root(), &args)?;
-    for found in output.stdout.lines() {
+    for found in git::grep(store.root(), &args)?.lines() {
         if let Some(id) = id_in(found) {
             named
                 .entry(id.to_owned())

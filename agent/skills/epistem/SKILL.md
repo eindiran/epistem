@@ -52,10 +52,10 @@ epistem stem add <id> record id=<other-id>
   need editing by hand
 - A record created in this change needs no `epistem assess`: `--confidence` in
   `epistem new` is the judgment, and `stem add` asks for an assessment only on a record
-  that was already committed. For those, and when `epistem check` asks, run
+  that was already committed or assessed. For those, and when `epistem check` asks, run
   `epistem assess <id>`, with `--confidence <level>` when the judgment changed. It
-  records a digest of the stems it judged, so run it again after a later change on the
-  same day. Evidence you produced in this session supports `high`; a remark or an old
+  records a digest of the stems it judged, so run it again after any later change to
+  them. Evidence you produced in this session supports `high`; a remark or an old
   capture supports `low`
 - Evidence that cannot be text (an image, a capture, a binary) is an artifact:
   `epistem artifact add <file> --record <id> --stem <n>`

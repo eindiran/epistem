@@ -7,6 +7,8 @@ use crate::error::Error;
 
 pub(crate) struct Output {
     pub(crate) success: bool,
+    /// The exit code, or `None` when a signal ended git.
+    pub(crate) code: Option<i32>,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
 }
@@ -52,6 +54,7 @@ pub(crate) fn run_with(
     let output = output(dir, args, variables)?;
     Ok(Output {
         success: output.status.success(),
+        code: output.status.code(),
         stdout: String::from_utf8_lossy_owned(output.stdout),
         stderr: String::from_utf8_lossy_owned(output.stderr),
     })
@@ -67,6 +70,25 @@ pub(crate) fn run_ok(dir: &Path, args: &[&str]) -> Result<String, Error> {
             command: describe(args),
             detail: output.stderr.trim().to_owned(),
         })
+    }
+}
+
+/// Runs `git grep` with `args` and returns what it printed, which is nothing when no
+/// line matches. The user's configuration can color the output and add a line number and
+/// a column to each line (`color.ui`, `color.grep`, `grep.lineNumber`, `grep.column`).
+/// Color and columns are turned off here, and `args` say whether lines are numbered.
+pub(crate) fn grep(dir: &Path, args: &[&str]) -> Result<String, Error> {
+    let mut all = vec!["grep", "--no-color", "--no-column"];
+    all.extend_from_slice(args);
+    let output = run(dir, &all)?;
+    match output.code {
+        Some(0) => Ok(output.stdout),
+        // No line matched.
+        Some(1) => Ok(String::new()),
+        _ => Err(Error::Command {
+            command: describe(&all),
+            detail: output.stderr.trim().to_owned(),
+        }),
     }
 }
 

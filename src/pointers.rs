@@ -74,24 +74,17 @@ pub(crate) fn check(
         skip.iter()
             .map(|path| format!(":(exclude,top,literal){path}")),
     );
-    let mut args = vec!["grep", "-n", "-I", "-z"];
+    let mut args = vec!["-n", "-I", "-z"];
     if staged {
         args.push("--cached");
     }
     args.extend(["-E", "-e", pattern.as_str(), "--", "."]);
     args.extend(excluded.iter().map(String::as_str));
-    let output = git::run(repo, &args)?;
-    // git grep exits with 1 when nothing matches, and says nothing.
-    if !output.success && !output.stderr.trim().is_empty() {
-        return Err(Error::Command {
-            command: git::describe(&args),
-            detail: output.stderr.trim().to_owned(),
-        });
-    }
+    let stdout = git::grep(repo, &args)?;
 
     // Each entry is `<path> NUL <line number> NUL <line>`.
     let mut named: BTreeMap<&str, Vec<(usize, &str)>> = BTreeMap::new();
-    for entry in output.stdout.lines() {
+    for entry in stdout.lines() {
         let mut parts = entry.splitn(3, '\0');
         let (Some(path), Some(number), Some(line)) = (parts.next(), parts.next(), parts.next())
         else {
