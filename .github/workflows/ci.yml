@@ -1,0 +1,82 @@
+---
+# Runs the commit checks on pull requests and on pushes to master: every hook
+# in .pre-commit-config.yaml on all files, then the store check against the
+# branch point.
+name: CI
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+  push:
+    branches: [master]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The versions installed for development.
+  AUDIT_VERSION: 0.22.2
+  DENY_VERSION: 0.20.2
+  CHECKMAKE_VERSION: v0.0.0-20230817110936-bd26d7905e47
+  PRE_COMMIT_VERSION: 4.7.0
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The store check reads the branch point and the git-annex branch.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      # The same step as in release.yml: Ubuntu's git-annex package is older
+      # than the minimum that epistem runs.
+      - name: Install git-annex
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/git-annex.tar.gz" \
+            https://downloads.kitenet.net/git-annex/linux/current/git-annex-standalone-amd64.tar.gz
+          tar -xzf "$RUNNER_TEMP/git-annex.tar.gz" -C "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/bin"
+          ln -s "$RUNNER_TEMP/git-annex.linux/git-annex" \
+            "$RUNNER_TEMP/git-annex.linux/git-annex-shell" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: git annex version --raw
+      - name: Restore cargo-audit and cargo-deny
+        id: cargo-tools
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/cargo-audit
+            ~/.cargo/bin/cargo-deny
+          key: cargo-tools-${{ env.AUDIT_VERSION }}-${{ env.DENY_VERSION }}
+      - name: Build cargo-audit and cargo-deny
+        if: steps.cargo-tools.outputs.cache-hit != 'true'
+        run: >-
+          cargo install
+          "cargo-audit@$AUDIT_VERSION"
+          "cargo-deny@$DENY_VERSION"
+      - name: Install checkmake and pre-commit
+        run: |
+          go install \
+            "github.com/mrtazz/checkmake/cmd/checkmake@$CHECKMAKE_VERSION"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          pipx install "pre-commit==$PRE_COMMIT_VERSION"
+      # The store check has its own step below, where it gets a base.
+      - name: Run the commit hooks on every file
+        run: pre-commit run --all-files --show-diff-on-failure
+        env:
+          SKIP: epistem-check
+      # A pull request's stems are compared with the records at its branch
+      # point. At HEAD, the default, the check would compare them with
+      # themselves.
+      - name: Check the store
+        run: >-
+          cargo run --quiet -- check
+          --base "$(git merge-base origin/master HEAD)"
