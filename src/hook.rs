@@ -150,7 +150,7 @@ fn make_executable(_path: &Path) -> io::Result<()> {
 pub(crate) fn install(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
     let root = store.root();
     let path = git::git_path(root, "hooks/pre-commit")?;
-    let shown = path.strip_prefix(root).unwrap_or(&path).display();
+    let shown = path.trim_prefix(root).display();
     let message = match read(&path)? {
         None => {
             let write_error = |source| Error::Write {
@@ -190,7 +190,7 @@ pub(crate) fn install(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
 pub(crate) fn remove(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
     let root = store.root();
     let path = git::git_path(root, "hooks/pre-commit")?;
-    let shown = path.strip_prefix(root).unwrap_or(&path).display();
+    let shown = path.trim_prefix(root).display();
     let remaining = match read(&path)? {
         None => None,
         Some(text) => {

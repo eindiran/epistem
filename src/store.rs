@@ -231,7 +231,7 @@ impl Store {
             .write(true)
             .open(&path)
             .map_err(write_error)?;
-        let shown = path.strip_prefix(&self.root).unwrap_or(&path).display();
+        let shown = path.trim_prefix(&self.root).display();
         let started = Instant::now();
         let mut announced = false;
         loop {
@@ -310,7 +310,7 @@ impl Store {
                 let path = entry.path();
                 let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
                 if is_file && has_record_extension(&path) {
-                    let relative = path.strip_prefix(&self.root).unwrap_or(&path);
+                    let relative = path.trim_prefix(&self.root);
                     found.push(relative.to_string_lossy().into_owned());
                 }
             }

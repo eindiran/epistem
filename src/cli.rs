@@ -494,7 +494,7 @@ fn piped_input() -> Option<String> {
     }
     let mut bytes = Vec::new();
     stdin.read_to_end(&mut bytes).ok()?;
-    (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    (!bytes.is_empty()).then(|| String::from_utf8_lossy_owned(bytes))
 }
 
 /// The stem number and the `lines=` range among the arguments of `epistem stem refresh`.
@@ -523,7 +523,7 @@ fn refresh_selectors(selectors: &[String]) -> Result<(Option<usize>, Option<&str
 /// current directory or as an absolute path.
 fn cited_paths(store: &Store, path: &std::path::Path) -> Vec<String> {
     let typed = path.to_string_lossy();
-    let typed = typed.strip_prefix("./").unwrap_or(&typed);
+    let typed = typed.trim_prefix("./");
     let mut paths = vec![typed.trim_end_matches('/').to_owned()];
     // git reports the root with symbolic links resolved, so the current directory is
     // resolved the same way before the root is cut off.

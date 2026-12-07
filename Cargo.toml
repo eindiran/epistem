@@ -49,3 +49,6 @@ unwrap_used = "deny"
 dbg_macro = "deny"
 todo = "warn"
 undocumented_unsafe_blocks = "deny"
+
+[lints.cargo]
+unused_dependencies = "deny"

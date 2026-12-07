@@ -92,7 +92,7 @@ fn tag(line: &str) -> Option<Result<&str, String>> {
     if indent > 3 {
         return None;
     }
-    let comment = line.trim().strip_prefix("<!--")?.strip_suffix("-->")?;
+    let comment = line.trim().strip_circumfix("<!--", "-->")?;
     let rest = comment.trim().strip_prefix(TAG)?;
     // `epistem:ignored` is another word.
     if !rest.is_empty() && !rest.starts_with([' ', ':']) {

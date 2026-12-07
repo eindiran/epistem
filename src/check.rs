@@ -1372,7 +1372,7 @@ mod tests {
     /// The text of the record `r` with one `command` stem that printed `output` on the
     /// day `observed`, and with `assessed` when a day is given.
     fn judged_text(output: &str, observed: &str, assessed: Option<&str>) -> String {
-        let assessed = assessed.map_or_else(String::new, |day| format!("assessed = \"{day}\"\n"));
+        let assessed = assessed.map_or_default(|day| format!("assessed = \"{day}\"\n"));
         format!(
             "+++\nid = \"r\"\ntopic = \"t\"\nconfidence = \"low\"\n{assessed}recheck = \"c\"\n\n[[stem]]\nprovenance = \"command\"\nrun = \"x\"\noutput = \"{output}\"\nobserved = \"{observed}\"\nexpires = \"2026-12-31\"\n+++\n\nA claim.\n"
         )
