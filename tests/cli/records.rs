@@ -1474,3 +1474,33 @@ fn the_review_gives_the_reason_and_leaves_what_to_do_to_show() {
         assert_eq!(shown.lines().nth(1), Some(line.as_str()), "{id}");
     }
 }
+
+#[test]
+fn a_field_that_a_command_adds_goes_where_the_format_has_it() {
+    let repo = Repo::new();
+    repo.store();
+    // Written by hand with two of its fields left out.
+    repo.write(
+        "epistem/r.md",
+        "+++\nid = \"r\"\ntopic = \"a topic\"\n+++\n\nA claim.\n",
+    );
+    repo.ok(&["index"]);
+
+    repo.ok(&["revise", "r", "--recheck", "Run the recheck."]);
+    assert_eq!(
+        repo.read("epistem/r.md"),
+        "+++\nid = \"r\"\ntopic = \"a topic\"\nrecheck = \"Run the recheck.\"\n+++\n\nA claim.\n"
+    );
+    repo.ok(&["assess", "r", "--confidence", "low"]);
+    let record = repo.read("epistem/r.md");
+    let fields: Vec<&str> = record
+        .lines()
+        .filter_map(|line| line.split_once(" = ").map(|(name, _)| name))
+        .collect();
+    assert_eq!(
+        fields,
+        ["id", "topic", "confidence", "assessed", "judged", "recheck"],
+        "{record}"
+    );
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+}

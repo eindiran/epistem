@@ -18,7 +18,8 @@ use crate::provenance::{FieldKind, Provenance, field_kind};
 
 pub(crate) const FENCE: &str = "+++";
 
-const RECORD_FIELDS: [&str; 7] = [
+/// The fields of a record's front matter, in the order of the format.
+pub(crate) const RECORD_FIELDS: [&str; 7] = [
     "id",
     "topic",
     "confidence",

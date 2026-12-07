@@ -476,11 +476,7 @@ pub(crate) fn refresh(
         .map(|(name, text)| Change::stem_text(number, name, text))
         .collect();
     if reassessed {
-        changes.push(Change::record_text(
-            "assessed",
-            &today.to_string(),
-            "confidence",
-        ));
+        changes.push(Change::record_text("assessed", &today.to_string()));
     }
     if changes.is_empty() {
         return Ok(true);
