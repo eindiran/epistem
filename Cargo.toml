@@ -30,7 +30,7 @@ jiff = "0.2.43"
 # Secret patterns in `epistem check`.
 regex = "1.13.1"
 # git-annex `--json` output, `epistem check --format json`, and agent hook input.
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # `sha256` fields of `source` stems.
 sha2 = "0.11.1"
