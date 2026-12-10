@@ -15,6 +15,7 @@ before creating a store with `epistem init`.
 | A workaround for a bug or limit in a tool, library, or device | A record, with the bug report as evidence |
 | What a tool's own documentation states | A link to that documentation, where the code or doc needs it |
 | What a user or caller must know: usage, formats, invariants, procedures | `--help` text, then the README or the spec |
+| How to operate a system or do a kind of task: access, limits, commands, steps, what to ask first | A runbook or an agent skill, which describes the current state ("Runbooks and skills") |
 | How a mechanism works across a module | That module's doc comment, once |
 | A survey or comparison of options | A doc. Record only the conclusions later work rests on, citing its rows |
 | An open question, or a default that nobody has reviewed | One line in the spec's list of open questions |
@@ -49,6 +50,31 @@ before creating a store with `epistem init`.
   and evidence go in the record
 - A value in code that rests on an unverified finding keeps a one-line caveat and the
   pointer at its definition
+
+## Runbooks and skills
+
+A runbook or an agent skill tells its reader how to operate a system or do a kind of
+task. This section applies to such a file in any repository, including one with no
+`epistem/` directory.
+
+- It describes the system as it is now and what to do: how to get access and what is
+  allowed, commands and the output to expect, the steps of a procedure, what to ask
+  first, and the names, paths, and ports those steps use
+- Write it in the present tense, and keep it short enough to read whole
+- It holds no date, no history, no result of one run, no count or size from one day,
+  and no note of who decided what or when. Such a detail goes in a record when it is
+  worth keeping, and is otherwise left out. Git keeps the text that is cut
+- State that the system reports is read from the system. Give the command that prints
+  it, and leave the values out
+- Do not edit it to follow the progress of a change. It changes when the instructions
+  change
+- Name a record only where the reader needs it in order to act: one line after the
+  instruction, without restating the record. A file in another repository than the
+  record names the record's store and id
+- The record goes in the store of the repository that builds or configures the system.
+  When that repository has no store or cannot hold the fact, the record goes in the
+  user's global store, if their instructions name one. A detail that no store takes
+  does not go in the runbook or skill in its place
 
 ## Documents the project relies on
 

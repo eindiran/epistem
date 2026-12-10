@@ -65,6 +65,7 @@ on what it covers.
 - `epistem/pre-commit-hook-order.md`: the order of `git annex init` and `pre-commit install`
 - `epistem/pre-commit-try-repo.md`: whether the pre-commit framework can build and run the epistem-check hook
 - `epistem/quote-comparison.md`: how a source quote is compared with its file: whole lines or whole words
+- `epistem/runbooks-and-skills-hold-current-state.md`: what a runbook or an agent skill holds, and where its details go
 - `epistem/sha256-line-endings.md`: how the digest of a file is taken where a checkout changes its line endings
 - `epistem/stop-hook-live-runs.md`: what Claude Code did with the check as its Stop hook
 - `epistem/survey-store-size.md`: why the store has a size budget

@@ -1,7 +1,7 @@
 ---
 name: epistem
 description: "epistem store rules: write learned facts as records in epistem/ instead of docs and comments; the commands for creating a record, citing evidence, rechecking, and checking."
-when_to_use: "In a repository with an epistem/ directory: before writing rationale, a workaround, a measurement, a decision, or a gotcha into a doc or comment; before relying on a record; adding, rechecking, or correcting a record; a failing epistem check."
+when_to_use: "In a repository with an epistem/ directory: before writing rationale, a workaround, a measurement, a decision, or a gotcha into a doc or comment; before relying on a record; adding, rechecking, or correcting a record; a failing epistem check. In any repository: before adding a measurement, a dated observation, or the state of a system to a runbook or an agent skill."
 # No `paths`: epistem/claude-code-skill-paths.md
 ---
 
@@ -62,6 +62,10 @@ epistem stem add <id> record id=<other-id>
 - Where code or a doc depends on the record, add one line: in Markdown a relative link
   to the record file, in a code comment the path from the repository root,
   `epistem/<id>.md`
+- A runbook or an agent skill, in any repository, describes the current state. It gets
+  the instruction that follows from the record, and names the record only where its
+  reader needs it. The measurement, count, version, or date stays in the record
+  (project knowledge rules, "Runbooks and skills")
 
 ## Choosing the evidence
 
@@ -115,7 +119,8 @@ epistem stem add <id> record id=<other-id>
 - Task status, plans, and the steps taken. A result seen along the way is a finding
 - What cannot be committed to this repository, such as a private host or a site's setup.
   It goes in the user's global store when your instructions name one: run the same
-  commands as `epistem --root <its directory> <command>`. Otherwise leave it out
+  commands as `epistem --root <its directory> <command>`. Otherwise leave it out. It
+  does not go in a runbook or a skill in its place
 - Secrets. `epistem check` rejects text that looks like a credential
 
 ## Before finishing
