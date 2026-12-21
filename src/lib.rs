@@ -37,6 +37,7 @@ mod secrets;
 mod show;
 mod spelling;
 mod staged;
+mod stale;
 mod state;
 mod stem;
 mod store;

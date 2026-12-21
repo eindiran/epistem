@@ -1,6 +1,6 @@
-//! `epistem remove`, `rename`, and `merge`, `epistem stem set`, and the rechecks of
-//! `epistem stem refresh` for a file that moved and for a stem that only its writer can
-//! read again.
+//! The commands that prune a store: `epistem remove`, `rename`, and `merge`,
+//! `epistem stem set`, `epistem list --stale`, and the rechecks of `epistem stem refresh`
+//! for a file that moved and for a stem that only its writer can read again.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -493,6 +493,67 @@ fn a_stem_that_its_writer_reads_again_is_rechecked_with_what_it_says_now() {
             .contains("stem 1 (record) follows the record it cites: recheck `a`"),
         "{follows:?}"
     );
+}
+
+/// The last line of a listing of stale stems.
+const STALE_CLOSING: &str = "Read each command line, then run it yourself: epistem runs none of them. A value in angle brackets is for you to fill in. A stem that reports a past event cannot be read again: give it a later date with `epistem stem set <id> <n> expires=<date>`.\n";
+
+#[test]
+fn list_stale_gives_the_command_line_that_rechecks_each_stale_stem() {
+    let repo = Repo::new();
+    repo.store();
+    repo.write("src/limits.py", "MAX_BATCH = 50\n");
+    let expired = command_stem("batch: 50", "2026-11-10").replace(
+        "paylane limits",
+        "sh -c 'paylane limits | grep \\\"batch\\\"'",
+    );
+    repo.record(
+        "a",
+        &format!(
+            "{expired}{}",
+            source_stem("src/limits.py", "MAX_BATCH = 40")
+        ),
+    );
+    repo.record(
+        "b",
+        &format!(
+            "{}{}{}",
+            message_stem("Fifty is fine", "2026-10-01", "2026-11-01"),
+            message_stem("Soon", "2026-11-01", "2026-11-20"),
+            command_stem("batch: 50", "2026-12-25")
+        ),
+    );
+    repo.record("c", &source_stem("src/gone.py", "MAX_BATCH = 50"));
+    repo.record("d", &record_stem("a"));
+
+    let stale = "a stem 1 (command): expired on 2026-11-10\n\
+                 \x20 sh -c 'paylane limits | grep \"batch\"' | epistem stem refresh a 1\n\
+                 a stem 2 (source): the quote is not in `src/limits.py`\n\
+                 \x20 epistem stem refresh a 2 lines=<n>-<m>\n\
+                 b stem 1 (message): expired on 2026-11-01\n\
+                 \x20 epistem stem refresh b 1 quote=<what it says now>\n";
+    let gone = "c stem 1 (source): `src/gone.py` does not exist\n\
+                \x20 epistem stem refresh c 1 path=<where the file is now>\n";
+    assert_eq!(
+        repo.ok(&["list", "--stale"]).stdout,
+        format!("{stale}{gone}{STALE_CLOSING}")
+    );
+    // A stem that expires within the days given is listed before it does.
+    assert_eq!(
+        repo.ok(&["list", "--stale", "--within", "7"]).stdout,
+        format!(
+            "{stale}b stem 2 (message): expires on 2026-11-20\n\
+             \x20 epistem stem refresh b 2 quote=<what it says now>\n\
+             {gone}{STALE_CLOSING}"
+        )
+    );
+
+    let fresh = Repo::new();
+    fresh.store();
+    fresh.record("a", &command_stem("batch: 50", "2026-12-25"));
+    assert_eq!(fresh.ok(&["list", "--stale"]).stdout, "");
+    let without_stale = fresh.epistem(&["list", "--within", "7"]);
+    assert_eq!(without_stale.code, 2, "{without_stale:?}");
 }
 
 #[test]
