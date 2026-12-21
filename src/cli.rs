@@ -211,6 +211,11 @@ enum Command {
         /// With `--stale`, also the stems that expire within this many days
         #[arg(long, value_name = "DAYS", requires = "stale")]
         within: Option<u32>,
+        /// With `--stale`, also the stems that have no `expires` and are compared with
+        /// no file, so that nothing ever reports them: most document and measurement
+        /// stems
+        #[arg(long, requires = "stale")]
+        undated: bool,
     },
     /// Add or remove the git pre-commit hook that checks each commit
     Hook {
@@ -482,8 +487,9 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
         Command::List {
             stale: true,
             within,
+            undated,
             ..
-        } => stale::stale(&store, *within, date::today()?, out)?,
+        } => stale::stale(&store, *within, *undated, date::today()?, out)?,
         Command::List { state, cites, .. } => {
             let filter = Filter {
                 state: *state,

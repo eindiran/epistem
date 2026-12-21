@@ -72,10 +72,10 @@ the command lines it prints.
   when you can, and give what they say now. A `measurement` stem: measure again and
   give `value=<value>`
 - A `document` or `measurement` stem has no `expires` unless its writer gave one, so
-  the listing never names it. Find them with
-  `grep -n -E 'provenance = "(document|measurement)"' epistem/*.md`. Read each page of
-  a tool's documentation again: its wording changes without notice. Give a `document`
-  stem the revision you read with `epistem stem set <id> <n> revision=<revision>`
+  nothing reports it. `epistem list --stale --undated` lists those stems too. Read each
+  page of a tool's documentation again: its wording changes without notice. Give a
+  `document` stem the revision you read with
+  `epistem stem set <id> <n> revision=<revision>`
 - A stem that reports a past event cannot be read again and cannot change: a session's
   report, the result of one run, a reading on a date. Give it an `expires` years ahead
   with `epistem stem set <id> <n> expires=<date>`, and do not confirm it by typing its

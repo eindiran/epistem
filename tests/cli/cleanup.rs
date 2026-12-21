@@ -552,6 +552,25 @@ fn list_stale_gives_the_command_line_that_rechecks_each_stale_stem() {
     fresh.store();
     fresh.record("a", &command_stem("batch: 50", "2026-12-25"));
     assert_eq!(fresh.ok(&["list", "--stale"]).stdout, "");
+    // A stem with no `expires` is listed only when asked for. One that a file is
+    // compared with is not: the check reports it when it changes.
+    fresh.write("src/limits.py", "MAX_BATCH = 50\n");
+    fresh.record(
+        "b",
+        &format!(
+            "\n[[stem]]\nprovenance = \"document\"\ntitle = \"Manual\"\nrevision = \"rev 2\"\nlocator = \"page 3\"\nquote = \"At most 50.\"\nobserved = \"2026-11-01\"\n{}",
+            source_stem("src/limits.py", "MAX_BATCH = 50")
+        ),
+    );
+    assert_eq!(fresh.ok(&["list", "--stale"]).stdout, "");
+    assert_eq!(
+        fresh.ok(&["list", "--stale", "--undated"]).stdout,
+        format!(
+            "b stem 1 (document): observed on 2026-11-01, and never expires\n\
+             \x20 epistem stem refresh b 1 quote=<what it says now>\n\
+             {STALE_CLOSING}"
+        )
+    );
     let without_stale = fresh.epistem(&["list", "--within", "7"]);
     assert_eq!(without_stale.code, 2, "{without_stale:?}");
 }
