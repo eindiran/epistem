@@ -54,11 +54,29 @@ fn recheck_line(store: &Store, id: &str, number: usize, stem: &Stem) -> String {
     }
 }
 
+/// Whether only its writer can tell that `stem` is stale: it has no `expires`, and no
+/// file or commit to be compared with.
+fn is_undated(stem: &Stem) -> bool {
+    stem.date("expires").is_none()
+        && matches!(
+            stem.provenance,
+            Some(
+                Provenance::Document
+                    | Provenance::Measurement
+                    | Provenance::Message
+                    | Provenance::Post
+                    | Provenance::Command
+            )
+        )
+}
+
 /// Prints every stale stem of the store, in record id order. With `within`, also the
-/// stems that expire in that many days from `today`. Prints nothing when there are none.
+/// stems that expire in that many days from `today`, and with `undated` the stems that
+/// have no `expires` and so never become stale. Prints nothing when there are none.
 pub(crate) fn stale(
     store: &Store,
     within: Option<u32>,
+    undated: bool,
     today: Date,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
@@ -85,6 +103,16 @@ pub(crate) fn stale(
                 && let Ok(drift) = state::drift_reasons(store.root(), store.root(), id, number, stem)
             {
                 reasons.extend(drift.into_iter().map(|reason| reason.text));
+            }
+            if reasons.is_empty() && undated && is_undated(stem) {
+                let observed = stem.text("observed").map_or_else(
+                    || "on no recorded day".to_owned(),
+                    |day| format!("on {day}"),
+                );
+                reasons.push(format!(
+                    "{}: observed {observed}, and never expires",
+                    stem.label(index)
+                ));
             }
             if reasons.is_empty() {
                 continue;
