@@ -199,7 +199,8 @@ enum Command {
         cites: Option<PathBuf>,
         /// Only the records with a reason to read them again, each reason on a line of
         /// its own: stale or unchecked evidence, low confidence, nothing that points to
-        /// the record, or a cited file that another record cites too. Changes nothing
+        /// the record, evidence that another record holds too, or a topic and claim that
+        /// read like another record's. Changes nothing
         #[arg(long, conflicts_with_all = ["state", "cites"])]
         review: bool,
         /// Only the stale stems, each with the command line that rechecks it: an expired
