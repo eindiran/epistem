@@ -8,7 +8,7 @@
     {
       "name": "epistem",
       "source": "./agent",
-      "description": "The epistem skills: when a fact becomes a record, the commands that write and recheck records, and converting a repository that already has docs"
+      "description": "The epistem skills: when a fact becomes a record, the commands that write and recheck records, converting a repository that already has docs, and cleaning up a store that has grown"
     }
   ]
 }

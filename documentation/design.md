@@ -1,9 +1,8 @@
 # epistem design
 
 The contract of `epistem` 0.2.0: the record format and the limits. What `epistem check`
-reports is in [checks.md](checks.md), `epistem <command> --help` is the command
-reference, and [hooks.md](hooks.md) covers hooks and CI. The findings behind the choices
-are records in `epistem/`.
+reports is in [checks.md](checks.md), `epistem <command> --help` has the commands, and
+[hooks.md](hooks.md) hooks and CI. The findings behind them are records in `epistem/`.
 
 An item marked `Decided` is settled. Everything else has not been reviewed and is built
 as written here: a default, or, where marked `Proposed`, a later change to the record
@@ -107,7 +106,7 @@ and staleness rules are not.
   can be run again. A method with several steps goes in a committed script that prints
   what `output` quotes, with values that differ between runs masked.
 - epistem never runs the command in `run`. The writer runs it, where an agent's harness
-  shows the command and can refuse it, and pipes the output in.
+  shows it and can refuse it, and pipes the output in. `epistem list --stale` prints it.
 - Provenances are not ranked. A datasheet outranks a measurement for a rated limit, and
   a measurement outranks a datasheet for what one board does.
 
@@ -139,7 +138,8 @@ and staleness rules are not.
   stem order, `observed`, and `expires`.
 - A recheck that confirms a stem moves `assessed` to that day only when the judgment
   covers the record's stems: `judged` matches them, or without `judged` they are the
-  stems at `HEAD`.
+  stems at `HEAD`. Such a judgment is carried over a quoted file cited at another
+  `path` and a premise under another id: `judged` gets the new digest (`Proposed`).
 - `confidence-outdated`: `assessed` is before the `observed` of a stem. `source` and
   `record` stems have no `observed`, so only the comparison with the base covers them.
 
@@ -157,7 +157,7 @@ No status is stored. `epistem list` and `epistem show` compute it from the stems
 - A record is grounded when it has at least one stem and every record that its `record`
   stems name is grounded. Records that cite only each other, or themselves, never are,
   so a second record citing a guess does not make the guess supported.
-- A record that is no longer true is corrected in place or deleted. A dead end worth
+- A record that is no longer true is corrected in place or removed. A dead end worth
   keeping is written as a current fact about what fails.
 - A premise whose text changed while it stayed `supported` is not detected.
 
@@ -216,8 +216,8 @@ Which harness layouts load the block is in `epistem/agents-md-loading.md`.
 - `epistem revise` takes the reason to be the last paragraph of a body that has several,
   and the claim to be the paragraphs before it. A body with a code block is replaced
   only whole, by `--claim` and `--reason` together (`Proposed`).
-- `epistem stem remove` moves the stems after the removed one up by one, and leaves an
-  artifact that the stem cited in the store (`Proposed`).
+- `epistem stem remove` moves the later stems up by one. It, `epistem remove`,
+  `epistem rename`, and `epistem merge` leave artifacts where they are (`Proposed`).
 
 ## Limits
 
