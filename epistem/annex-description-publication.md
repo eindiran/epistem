@@ -2,7 +2,7 @@
 id = "annex-description-publication"
 topic = "which pushes publish a clone's git-annex description"
 confidence = "high"
-assessed = "2026-11-15"
+assessed = "2026-12-21"
 recheck = "From the repository root, run the `run` line of the `command` stem and compare what it prints with `output`."
 
 [[stem]]
@@ -20,8 +20,8 @@ third clone with remote.origin.annex-ignore=true, before a sync: 3
 after git annex sync --no-content: 4
 remote.origin.annex-ignore after the sync: true
 '''
-observed = "2026-11-15"
-expires = "2027-05-15"
+observed = "2026-12-21"
+expires = "2027-06-20"
 
 [[stem]]
 provenance = "record"

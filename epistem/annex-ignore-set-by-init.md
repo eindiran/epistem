@@ -15,8 +15,8 @@ git config: remote.origin.annex-ignore-auto=true
 git config: remote.origin.annex-ignore=true
 the server answered: "GET /project.git/config HTTP/1.1" 404
 '''
-observed = "2026-11-15"
-expires = "2027-05-15"
+observed = "2026-12-21"
+expires = "2027-06-20"
 
 [[stem]]
 provenance = "command"
@@ -24,8 +24,8 @@ run = "curl -s -o /dev/null -m 20 -w '%{http_code}\\n' https://github.com/git/gi
 output = '''
 404
 '''
-observed = "2026-11-15"
-expires = "2027-05-15"
+observed = "2026-12-21"
+expires = "2027-06-20"
 
 [[stem]]
 provenance = "message"

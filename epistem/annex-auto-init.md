@@ -2,7 +2,7 @@
 id = "annex-auto-init"
 topic = "when git-annex initializes a clone by itself, and what that writes"
 confidence = "high"
-assessed = "2026-12-07"
+assessed = "2026-12-21"
 judged = "92a4b3017d8e17ab"
 recheck = "From the repository root, run the `run` line of the `command` stem and compare what it prints with `output`."
 
@@ -30,8 +30,8 @@ uuid.log on the git-annex branch: UUID USER@HOST:PATH timestamp=T
 after epistem artifact get in a second clone: annex.uuid set
 store without artifacts, after epistem check: annex.uuid unset
 '''
-observed = "2026-11-14"
-expires = "2027-05-14"
+observed = "2026-12-21"
+expires = "2027-06-20"
 
 [[stem]]
 provenance = "source"

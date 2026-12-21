@@ -2,7 +2,7 @@
 id = "annex-min-version"
 topic = "why the minimum git-annex version is 10.20261026"
 confidence = "high"
-assessed = "2026-11-14"
+assessed = "2026-12-21"
 recheck = "Read the CVE-2026-112818 entry at https://git-annex.branchable.com/security/ and compare it with `MIN_VERSION` in `src/annex.rs`. Check the page for a later hole that needs a newer minimum."
 
 [[stem]]
@@ -14,8 +14,8 @@ CVE-2026-112818: git-annex was vulnerable to a private data exfiltration attack.
 Joey Hess discovered this attack.
 
 This security hole was fixed in git-annex 10.20261026.'''
-observed = "2026-11-14"
-expires = "2027-05-14"
+observed = "2026-12-21"
+expires = "2027-06-20"
 
 [[stem]]
 provenance = "source"

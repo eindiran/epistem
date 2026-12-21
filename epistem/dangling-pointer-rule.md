@@ -2,6 +2,8 @@
 id = "dangling-pointer-rule"
 topic = "why dangling-pointer skips quoted names, longer paths, and code blocks"
 confidence = "medium"
+assessed = "2026-12-21"
+judged = "5edd4c120879cfdb"
 recheck = "Take the skip list out of epistem/config.toml and run epistem check: each dangling-pointer warning that is left is a name the rules do not cover."
 
 [[stem]]
@@ -41,8 +43,9 @@ directly after a quote mark, ends a longer path, or is in a Markdown code block,
 epistem/config.toml can list paths that are not searched. Before the rules, this
 repository had 213 such names for records that do not exist: fixtures in its tests, and
 one example in a code block. With the rules 21 were reported, in strings where the name
-does not follow the quote mark, and the four files that hold them are on the skip list.
-Two converted repositories, with 61 and 29 names in their tracked files, got no warning.
+does not follow the quote mark, and the four files that held them went on the skip list.
+The list has since taken the files of later fixtures. Two converted repositories, with
+61 and 29 names in their tracked files, got no warning.
 
 Medium: counted on this repository at commit 8a03c77 and on two repositories converted
 with the epistemizer skill. A repository in another language, or one that keeps pointers

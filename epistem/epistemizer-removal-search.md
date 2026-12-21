@@ -43,7 +43,7 @@ who = "the session that converted the repository"
 where = "process note 2 of its final report, 2026-11-16"
 quote = "The removal-list grep found nothing."
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "measurement"

@@ -10,7 +10,7 @@ who = "the session that converted the repository"
 where = "its final report, 2026-11-16"
 quote = "38 in total: 2 high, 7 medium, 29 low. I wrote 15 and fork A wrote 23."
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "message"
@@ -18,7 +18,7 @@ who = "the session that converted the repository"
 where = "the time log in its final report, 2026-11-16"
 quote = "| 08:15:57 | Start, `git fetch` |"
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "message"
@@ -26,7 +26,7 @@ who = "the session that converted the repository"
 where = "the time log in its final report, 2026-11-16"
 quote = "| 08:35:36 | Step 7 done |"
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "message"
@@ -34,7 +34,7 @@ who = "the session that converted the repository"
 where = "the time log in its final report, 2026-11-16"
 quote = "| 08:33:21 | Fork A done (701 s, 299k tokens) |"
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "measurement"

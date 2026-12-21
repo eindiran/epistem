@@ -2,8 +2,8 @@
 id = "pre-commit-hook-order"
 topic = "the order of `git annex init` and `pre-commit install`"
 confidence = "high"
-assessed = "2026-11-16"
-judged = "83a5a4448a22d61e"
+assessed = "2026-12-21"
+judged = "20dd747672a3c1f9"
 recheck = "Run the `run` line of each `command` stem again. The first and the third list the hook file that calls git-annex, and the second lists none and prints that the hook already exists."
 
 [[stem]]
@@ -15,18 +15,18 @@ Use -f to use only pre-commit.
 pre-commit installed at .git/hooks/pre-commit
 .git/hooks/pre-commit.legacy
 '''
-observed = "2026-11-14"
-expires = "2026-12-14"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "command"
-run = "sh -c 'cd \"$(mktemp -d)\" && git init -q && pre-commit install && git annex init -q a; grep -l \"git annex\" .git/hooks/pre-commit*'"
+run = "sh -c 'cd \"$(mktemp -d)\" && git init -q && pre-commit install && git annex init -q a; grep -l \"git annex\" .git/hooks/pre-commit*' 2>&1"
 output = '''
 pre-commit installed at .git/hooks/pre-commit
   pre-commit hook (.git/hooks/pre-commit) already exists, not configuring
 '''
-observed = "2026-11-14"
-expires = "2026-12-14"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "command"
@@ -34,8 +34,8 @@ run = "sh -c 'cd \"$(mktemp -d)\" && git init -q && pre-commit install >/dev/nul
 output = '''
 .git/hooks/pre-commit.legacy
 '''
-observed = "2026-11-16"
-expires = "2026-12-16"
+observed = "2026-12-21"
+expires = "2027-01-20"
 +++
 
 `pre-commit install` keeps an existing pre-commit hook as `pre-commit.legacy` and runs

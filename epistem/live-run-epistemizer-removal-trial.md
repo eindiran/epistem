@@ -10,7 +10,7 @@ who = "the agent that ran the trial conversion"
 where = "section 3 of its report in the session of 2026-11-16"
 quote = "The `rev=bac5188` stem uses `quote=` on the tail of the message line"
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "message"
@@ -18,7 +18,7 @@ who = "the agent that ran the trial conversion"
 where = "section 5 of its report in the session of 2026-11-16"
 quote = "It missed `bac5188`, whose commit message carries the removed text"
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "message"
@@ -26,7 +26,7 @@ who = "the agent that ran the trial conversion"
 where = "section 2 of its report in the session of 2026-11-16"
 quote = "`pre-commit.legacy` is on the list, so the check passes."
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "measurement"

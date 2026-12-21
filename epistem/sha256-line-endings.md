@@ -22,8 +22,8 @@ no setting, attributes text eol=crlf:
   a text file with Windows line endings: git stores it with Unix line endings
 objects written by the measurement: 0
 '''
-observed = "2026-12-07"
-expires = "2027-12-07"
+observed = "2026-12-21"
+expires = "2027-12-21"
 
 [[stem]]
 provenance = "source"

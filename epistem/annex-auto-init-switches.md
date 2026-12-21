@@ -14,8 +14,8 @@ epistem: `git annex whereis --json --json-error-messages -- epistem/.artifacts` 
 annex.pre-init-command=false: epistem check exit 2; annex.uuid unset
 epistem: `git annex whereis --json --json-error-messages -- epistem/.artifacts` failed: Initialization prevented by git configured command 'false'
 '''
-observed = "2026-11-14"
-expires = "2027-05-14"
+observed = "2026-12-21"
+expires = "2027-06-20"
 
 [[stem]]
 provenance = "record"

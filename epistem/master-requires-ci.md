@@ -10,8 +10,8 @@ run = "gh api repos/eindiran/epistem/rules/branches/master --jq '.[] | \"\\(.typ
 output = '''
 required_status_checks check app=15368
 '''
-observed = "2026-12-06"
-expires = "2027-01-05"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "command"
@@ -19,15 +19,15 @@ run = "gh api repos/eindiran/epistem/rulesets/28907940 --jq '\"\\(.name): \\(.en
 output = '''
 master requires CI: active, bypass never, 0 bypass actors
 '''
-observed = "2026-12-06"
-expires = "2027-01-05"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "post"
 url = "https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets"
 quote = "Required status checks ensure that all required CI tests are passing before collaborators can make changes to a branch or tag targeted by your ruleset."
-observed = "2026-12-06"
-expires = "2027-01-05"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "message"
@@ -35,7 +35,7 @@ who = "the repository's owner"
 where = "question in the session that added the CI workflow, 2026-12-06, followed by the order to create the ruleset"
 quote = "is it possible to set a ruleset on master preventing PR merges (without checkbox override) until this workflow passes on a pr?"
 observed = "2026-12-06"
-expires = "2027-01-05"
+expires = "2031-12-06"
 
 [[stem]]
 provenance = "source"
