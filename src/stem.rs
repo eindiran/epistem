@@ -18,6 +18,7 @@ use crate::content;
 use crate::date;
 use crate::edit::{self, Change, Written};
 use crate::error::Error;
+use crate::finding::Finding;
 use crate::git;
 use crate::provenance::{DEFAULT_EXPIRY_DAYS, FieldKind, Provenance, field_kind};
 use crate::record::{self, Parsed, Record, Stem, Value};
@@ -200,6 +201,22 @@ fn written(name: &str, value: &str) -> Written {
     }
 }
 
+/// The errors that writing `edited` as the record `id` would give the store and that it
+/// does not have now.
+pub(crate) fn new_errors(
+    store: &Store,
+    id: &str,
+    edited: &str,
+    today: Date,
+) -> Result<Vec<Finding>, Error> {
+    let files = store.load()?;
+    let mut ids: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
+    ids.insert(id);
+    let before = files.iter().find(|file| file.file_id == id);
+    let after = RecordFile::from_bytes(id.to_owned(), edited.as_bytes());
+    content::introduced(store.root(), &ids, before, &after, today)
+}
+
 /// Fails when writing `edited` as the record `id` would give the store an error that
 /// it does not have now. `what` says what was not done.
 fn refuse_new_errors(
@@ -209,12 +226,7 @@ fn refuse_new_errors(
     today: Date,
     what: &str,
 ) -> Result<(), Error> {
-    let files = store.load()?;
-    let mut ids: BTreeSet<&str> = files.iter().map(|file| file.file_id.as_str()).collect();
-    ids.insert(id);
-    let before = files.iter().find(|file| file.file_id == id);
-    let after = RecordFile::from_bytes(id.to_owned(), edited.as_bytes());
-    let errors = content::introduced(store.root(), &ids, before, &after, today)?;
+    let errors = new_errors(store, id, edited, today)?;
     if errors.is_empty() {
         Ok(())
     } else {
@@ -236,6 +248,21 @@ pub(crate) fn judge_again(id: &str) -> String {
     format!(
         "Judge the confidence against the stems, then run `epistem assess {id}`, with `--confidence <level>` when the value changes."
     )
+}
+
+/// Whether the judgment of `record` covers its stems as they are: the digest that
+/// `epistem assess` wrote matches them, or, in a record without one, they are the stems
+/// that `HEAD` holds. A record that no commit holds was given its confidence with its
+/// stems.
+pub(crate) fn judgment_covers(store: &Store, id: &str, record: &Record) -> Result<bool, Error> {
+    if let Some(judged) = &record.judged {
+        return Ok(*judged == state::evidence_digest(&record.stems));
+    }
+    let Some(text) = git::file_at(store.root(), "HEAD", &record_rel_path(id))? else {
+        return Ok(true);
+    };
+    Ok(record::parse(&text, id)
+        .is_ok_and(|head| state::evidence(&head.record.stems) == state::evidence(&record.stems)))
 }
 
 /// Replaces the `rev` of a new `source` stem with the full id of the commit it names. A
@@ -347,6 +374,26 @@ fn in_writing_order(
         }
     }
     ordered
+}
+
+/// The fields of `stem` in the order to write them, for a stem that is written into
+/// another record as it is. Fails for a stem without a valid provenance.
+pub(crate) fn as_written(stem: &Stem) -> Result<Vec<(String, Written)>, Error> {
+    let provenance = stem.provenance.ok_or_else(|| {
+        invalid("a stem has no valid `provenance`: fix what `epistem check` reports".to_owned())
+    })?;
+    let fields: BTreeMap<String, String> = stem
+        .fields
+        .iter()
+        .map(|(name, value)| {
+            let text = match value {
+                Value::Text(text) => text.clone(),
+                Value::Count(count) => count.to_string(),
+            };
+            (name.clone(), text)
+        })
+        .collect();
+    Ok(in_writing_order(provenance, &fields))
 }
 
 /// `first, second, and third`.

@@ -1,10 +1,11 @@
-//! `epistem stem set`, and the rechecks of `epistem stem refresh` for a file that moved
-//! and for a stem that only its writer can read again.
+//! `epistem remove`, `rename`, and `merge`, `epistem stem set`, and the rechecks of
+//! `epistem stem refresh` for a file that moved and for a stem that only its writer can
+//! read again.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use crate::harness::{Repo, command_stem, judge_again, source_stem};
+use crate::harness::{Repo, command_stem, judge_again, record_text, source_stem};
 
 fn record_stem(id: &str) -> String {
     format!("\n[[stem]]\nprovenance = \"record\"\nid = \"{id}\"\n")
@@ -15,6 +16,240 @@ fn message_stem(quote: &str, observed: &str, expires: &str) -> String {
     format!(
         "\n[[stem]]\nprovenance = \"message\"\nwho = \"the owner\"\nwhere = \"chat\"\nquote = \"{quote}\"\nobserved = \"{observed}\"\nexpires = \"{expires}\"\n"
     )
+}
+
+const BLOCK_WRITTEN: &str = "wrote the epistem block to AGENTS.md\n";
+
+#[test]
+fn remove_takes_a_record_out_of_the_store_and_the_index() {
+    let repo = Repo::new();
+    repo.store();
+    repo.record("a", "");
+    repo.record("b", &record_stem("a"));
+    repo.write(
+        "epistem/c.md",
+        &(record_text("c", "low", "") + "\nIt follows from epistem/a.md.\n"),
+    );
+    repo.ok(&["index"]);
+    repo.write("notes.md", "Intro.\n\nSee epistem/a.md for the limit.\n");
+    repo.commit_all("add the records");
+
+    // A record that is a premise stays: the stem that cites it would name nothing.
+    let cited = repo.epistem(&["remove", "a"]);
+    assert_eq!(cited.code, 2, "{cited:?}");
+    assert_eq!(
+        cited.stderr,
+        "epistem: epistem/a.md was not removed: epistem/b.md in stem 1 (record) cites it. Take each such stem out with `epistem stem remove <id> <n>`, or keep the evidence with `epistem merge a --into <other>`\n"
+    );
+    assert!(repo.root.join("epistem/a.md").exists());
+
+    repo.ok(&["stem", "remove", "b", "1"]);
+    let removed = repo.ok(&["remove", "a"]);
+    assert_eq!(
+        removed.stdout,
+        format!(
+            "removed epistem/a.md\n\
+             epistem/c.md still points to it: take the pointer out with `epistem revise c`\n\
+             notes.md line 3 still names it: take the pointer out\n\
+             {BLOCK_WRITTEN}"
+        )
+    );
+    assert!(!repo.root.join("epistem/a.md").exists());
+    assert!(!repo.read("AGENTS.md").contains("epistem/a.md"));
+    let check = repo.epistem(&["check"]);
+    assert!(check.checks().contains(&"dangling-pointer"), "{check:?}");
+
+    let missing = repo.epistem(&["remove", "a"]);
+    assert_eq!(missing.code, 2, "{missing:?}");
+    assert!(missing.stderr.contains("no record `a`"), "{missing:?}");
+    let not_an_id = repo.epistem(&["remove", "../notes"]);
+    assert_eq!(not_an_id.code, 2, "{not_an_id:?}");
+    assert!(repo.root.join("notes.md").exists());
+}
+
+#[test]
+fn rename_rewrites_what_names_the_record() {
+    let repo = Repo::new();
+    repo.store();
+    repo.record("a", &command_stem("batch: 100", "2026-12-01"));
+    repo.write(
+        "epistem/b.md",
+        &(record_text("b", "medium", &record_stem("a")) + "\nSee epistem/a.md.\n"),
+    );
+    repo.ok(&["index"]);
+    repo.write(
+        "notes.md",
+        "See epistem/a.md and [why](epistem/a.md), not `open(\"epistem/a.md\")`.\n\n```text\nepistem/a.md: error\n```\n",
+    );
+    repo.commit_all("add the records");
+
+    let renamed = repo.ok(&["rename", "a", "batch-size"]);
+    assert_eq!(
+        renamed.stdout,
+        format!(
+            "renamed epistem/a.md to epistem/batch-size.md\n\
+             epistem/b.md: its `record` stem now cites `batch-size`\n\
+             epistem/b.md: its text now points to `batch-size`\n\
+             notes.md: 1 pointer now names `batch-size`\n\
+             {BLOCK_WRITTEN}"
+        )
+    );
+    assert!(!repo.root.join("epistem/a.md").exists());
+    let record = repo.read("epistem/batch-size.md");
+    assert!(record.contains("id = \"batch-size\"\n"), "{record}");
+    assert!(record.contains("output = \"batch: 100\""), "{record}");
+    let citing = repo.read("epistem/b.md");
+    assert!(
+        citing.contains("provenance = \"record\"\nid = \"batch-size\"\n"),
+        "{citing}"
+    );
+    assert!(citing.contains("See epistem/batch-size.md."), "{citing}");
+    // A pointer is rewritten. A name in a string or in a code block is data, and stays.
+    assert_eq!(
+        repo.read("notes.md"),
+        "See epistem/batch-size.md and [why](epistem/batch-size.md), not `open(\"epistem/a.md\")`.\n\n```text\nepistem/a.md: error\n```\n"
+    );
+    let index = repo.read("AGENTS.md");
+    assert!(index.contains("`epistem/batch-size.md`"), "{index}");
+    assert!(!index.contains("`epistem/a.md`"), "{index}");
+    // The premise of `b` has another name and nothing else changed, so its judgment
+    // stands and nothing asks for another.
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    for (new_id, reason) in [
+        ("b", "epistem/b.md already exists"),
+        ("Not-An-Id", "is not a valid record id"),
+        ("batch-size", "has that id already"),
+    ] {
+        let refused = repo.epistem(&["rename", "batch-size", new_id]);
+        assert_eq!(refused.code, 2, "{refused:?}");
+        assert!(refused.stderr.contains(reason), "{refused:?}");
+    }
+    assert!(repo.root.join("epistem/batch-size.md").exists());
+}
+
+#[test]
+fn merge_moves_the_stems_and_removes_the_record() {
+    let repo = Repo::new();
+    repo.store();
+    repo.write("src/limits.py", "MAX_BATCH = 50\n");
+    let source = source_stem("src/limits.py", "MAX_BATCH = 50");
+    repo.record(
+        "a",
+        &format!("{}{source}", command_stem("batch: 50", "2026-12-01")),
+    );
+    repo.record("b", &format!("{source}{}", record_stem("a")));
+    repo.record("c", &format!("{}{}", record_stem("a"), record_stem("b")));
+    repo.write("notes.md", "See epistem/a.md.\n");
+    repo.commit_all("add the records");
+
+    let merged = repo.ok(&["merge", "a", "--into", "b"]);
+    assert_eq!(
+        merged.stdout,
+        format!(
+            "merged epistem/a.md into epistem/b.md: 1 stem moved, 1 stem that it already held left out\n\
+             epistem/c.md: its `record` stem now cites `b`\n\
+             notes.md: 1 pointer now names `b`\n\
+             {BLOCK_WRITTEN}\
+             The body of epistem/b.md is as it was. epistem/a.md said:\n\
+             \n\
+             \x20   The claim of a.\n\
+             \x20   \n\
+             \x20   The reason for the confidence.\n\
+             \n\
+             State the one finding with `epistem revise b --claim <claim> --reason <reason>`.\n\
+             {}",
+            judge_again("b")
+        )
+    );
+    assert!(!repo.root.join("epistem/a.md").exists());
+    // The source stem that both held is there once, the command stem came over, and the
+    // stem that cited the merged record is gone.
+    let target = repo.read("epistem/b.md");
+    assert_eq!(target.matches("[[stem]]").count(), 2, "{target}");
+    assert!(target.contains("provenance = \"source\""), "{target}");
+    assert!(
+        target.contains("run = \"paylane limits\"\noutput = \"batch: 50\"\nobserved = \"2026-11-01\"\nexpires = \"2026-12-01\"\n"),
+        "{target}"
+    );
+    assert!(!target.contains("provenance = \"record\""), "{target}");
+    // A record that cited both cites the one that is left, once.
+    let third = repo.read("epistem/c.md");
+    assert_eq!(third.matches("[[stem]]").count(), 1, "{third}");
+    assert!(third.contains("id = \"b\"\n"), "{third}");
+    assert_eq!(repo.read("notes.md"), "See epistem/b.md.\n");
+    assert!(!repo.read("AGENTS.md").contains("`epistem/a.md`"));
+
+    // The merged record has other evidence than was judged, and only that one.
+    let check = repo.epistem(&["check"]);
+    assert_eq!(check.checks(), ["confidence-unchanged"], "{check:?}");
+    assert!(
+        check.stdout.starts_with("epistem/b.md: error:"),
+        "{check:?}"
+    );
+    repo.ok(&["assess", "b"]);
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
+
+    let itself = repo.epistem(&["merge", "b", "--into", "b"]);
+    assert_eq!(itself.code, 2, "{itself:?}");
+    assert!(
+        itself.stderr.contains("cannot be merged into itself"),
+        "{itself:?}"
+    );
+}
+
+#[test]
+fn a_merge_that_would_break_the_target_changes_nothing() {
+    let repo = Repo::new();
+    repo.store();
+    // Two records of about 2500 bytes each: together they are over the 4096 of a record.
+    let long = |word: &str| command_stem(&word.repeat(450), "2026-12-01");
+    repo.record("a", &long("alpha"));
+    repo.record("b", &long("bravo"));
+    repo.commit_all("add the records");
+    let before = repo.read("epistem/b.md");
+
+    let refused = repo.epistem(&["merge", "a", "--into", "b"]);
+    assert_eq!(refused.code, 2, "{refused:?}");
+    assert!(
+        refused.stderr.starts_with(
+            "epistem: epistem/a.md was not merged into epistem/b.md. Move only the stems that the one finding needs, as in `epistem merge a --into b --stems <n>,<n>` or `--stems none`, or take stems out of epistem/b.md first:\n"
+        ),
+        "{refused:?}"
+    );
+    assert!(refused.stderr.contains("[budget]"), "{refused:?}");
+    assert!(repo.root.join("epistem/a.md").exists());
+    assert_eq!(repo.read("epistem/b.md"), before);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+
+    for (stems, reason) in [
+        ("2", "epistem/a.md has no stem 2"),
+        ("1,x", "is not `none` or stem numbers joined by commas"),
+        ("0", "is not `none` or stem numbers joined by commas"),
+    ] {
+        let refused = repo.epistem(&["merge", "a", "--into", "b", "--stems", stems]);
+        assert_eq!(refused.code, 2, "{refused:?}");
+        assert!(refused.stderr.contains(reason), "{refused:?}");
+    }
+    // With no stem moved, the record that is left holds the evidence it was judged
+    // against, and takes the place of the other one.
+    repo.write("notes.md", "See epistem/a.md.\n");
+    repo.git(&["add", "notes.md"]);
+    let replaced = repo.ok(&["merge", "a", "--into", "b", "--stems", "none"]);
+    assert!(
+        replaced.stdout.starts_with(
+            "merged epistem/a.md into epistem/b.md: 0 stems moved, 1 stem not moved\n\
+             notes.md: 1 pointer now names `b`\n"
+        ),
+        "{replaced:?}"
+    );
+    assert!(
+        !replaced.stdout.contains("Judge the confidence"),
+        "{replaced:?}"
+    );
+    assert_eq!(repo.read("epistem/b.md"), before);
+    assert!(!repo.root.join("epistem/a.md").exists());
+    assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
 }
 
 #[test]

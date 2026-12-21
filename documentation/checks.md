@@ -100,3 +100,6 @@ and `AGENTS.md`, for `epistem/<id>.md`. A staged run reads them from the index.
 - `skip` under `[pointers]` in `epistem/config.toml` lists files and directories,
   relative to the repository root, that are not searched: `skip = ["tests/"]` for
   fixtures that name records.
+- `epistem rename` and `epistem merge` rewrite the pointers to a record, by the same
+  rule and in skipped files too, with the `record` stems that cite it. `epistem remove`
+  lists the pointers to the record it removed and leaves them.
