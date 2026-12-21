@@ -31,6 +31,7 @@ use crate::report::{self, Format, Report};
 use crate::review;
 use crate::revise::{self, Revision};
 use crate::show::{self, Filter};
+use crate::stale;
 use crate::state::State;
 use crate::stem::{self, Refresh};
 use crate::store::Store;
@@ -201,6 +202,14 @@ enum Command {
         /// the record, or a cited file that another record cites too. Changes nothing
         #[arg(long, conflicts_with_all = ["state", "cites"])]
         review: bool,
+        /// Only the stale stems, each with the command line that rechecks it: an expired
+        /// stem, and a `source` stem that no longer matches what it cites. epistem runs
+        /// none of the commands
+        #[arg(long, conflicts_with_all = ["state", "cites", "review"])]
+        stale: bool,
+        /// With `--stale`, also the stems that expire within this many days
+        #[arg(long, value_name = "DAYS", requires = "stale")]
+        within: Option<u32>,
     },
     /// Add or remove the git pre-commit hook that checks each commit
     Hook {
@@ -469,6 +478,11 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
         Command::List { review: true, .. } => {
             review::review(&store, date::today()?, out)?;
         }
+        Command::List {
+            stale: true,
+            within,
+            ..
+        } => stale::stale(&store, *within, date::today()?, out)?,
         Command::List { state, cites, .. } => {
             let filter = Filter {
                 state: *state,
@@ -896,7 +910,7 @@ mod tests {
 
     #[test]
     fn a_command_that_the_command_line_does_not_take_is_found_in_a_doc() {
-        let doc = "Run `epistem list --stale`, then `make limits |\nepistem stem refresh r --accpt`.\n\
+        let doc = "Run `epistem list --everything`, then `make limits |\nepistem stem refresh r --accpt`.\n\
                    `epistem new` and `epistem show <id>` are fine, and so is `epistem/config.toml`.\n\n\
                    ```bash\nepistem new r\nmake limits | epistem stem refresh r 2 \\\n    --force\n\
                    epistem check --staged || exit $?\nepistem revise r --claim \"A | B.\"\n```\n\n\
@@ -905,7 +919,7 @@ mod tests {
         assert_eq!(
             not_taken(doc),
             [
-                "epistem list --stale",
+                "epistem list --everything",
                 "epistem stem refresh r --accpt",
                 "epistem new r",
                 "epistem stem refresh r 2      --force",
