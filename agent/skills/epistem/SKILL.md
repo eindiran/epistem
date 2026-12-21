@@ -48,8 +48,9 @@ epistem stem add <id> record id=<other-id>
 - A command refuses to write what `epistem check` would reject, and says why. Fix the
   input; do not edit the file by hand to get around it
 - `epistem revise <id>` changes the topic, the recheck, the claim, or the reason of a
-  record, and `epistem stem remove <id> <n>` takes a stem out. A record file does not
-  need editing by hand
+  record, `epistem stem set <id> <n> name=value` a field of a stem, and
+  `epistem stem remove <id> <n>` takes a stem out. A record file does not need editing
+  by hand
 - A record created in this change needs no `epistem assess`: `--confidence` in
   `epistem new` is the judgment, and `stem add` asks for an assessment only on a record
   that was already committed or assessed. For those, and when `epistem check` asks, run
@@ -98,15 +99,23 @@ epistem stem add <id> record id=<other-id>
 - `epistem show <id>` prints a record with its state and the command that rechecks each
   stale stem. Read a record before changing or relying on what it covers;
   `epistem list --cites <path>` lists the records that cite a file
-- `epistem list --state needs-recheck` lists records with stale evidence. Run the
+- `epistem list --state needs-recheck` lists records with stale evidence, and
+  `epistem list --stale` each stale stem with the command line that rechecks it. Run the
   stem's `run` command again and pipe it in: `<command> | epistem stem refresh <id> <n>`.
-  For a `source` stem, `epistem stem refresh <id> <n> lines=<a>-<b>` quotes the lines again
+  For a `source` stem, `epistem stem refresh <id> <n> lines=<a>-<b>` quotes the lines
+  again, and `path=<file>` cites a file that moved where it is now
+- A `message`, `post`, or `document` stem is read again by you:
+  `epistem stem refresh <id> <n> quote=<text>` takes what it says now. One that reports
+  a past event cannot change: `epistem stem set <id> <n> expires=<date>` gives it a
+  later date
 - When the new evidence differs, `--accept` records it. Then read the claim again,
   correct it with `epistem revise <id> --claim "..."` if it no longer holds, and run
   `epistem assess <id>`
 - `epistem list --review` lists the records with a reason to read them again, such as
-  low confidence or nothing that points to them. Read a record before deleting or
-  merging it
+  low confidence or nothing that points to them. Read a record before removing or
+  merging it: `epistem remove <id>`, and `epistem merge <id> --into <other>` for two
+  records that state one finding. `epistem rename <id> <new-id>` changes an id. The
+  `epistem-cleanup` skill has the procedure for a whole store
 - When the code or the system disagrees with a record, follow what you observe and correct
   the record
 

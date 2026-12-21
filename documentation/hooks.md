@@ -89,7 +89,7 @@ epistem check --staged || exit $?
 
 ## Agent rule and skill
 
-[agent/](../agent/) holds a rule and two skills that go with the block in `AGENTS.md`.
+[agent/](../agent/) holds a rule and three skills that go with the block in `AGENTS.md`.
 The crate of each release holds the same files.
 
 - [agent/rule.md](../agent/rule.md) says which text becomes a record, and gives the doc
@@ -98,9 +98,11 @@ The crate of each release holds the same files.
   [`.claude/rules/`](https://code.claude.com/docs/en/memory#organize-rules-with-claude/rules/)
   or import it with a line `@<path>` in `CLAUDE.md`. A harness without imports takes its
   text in `AGENTS.md`, outside the epistem block.
-- [agent/skills/epistem/](../agent/skills/epistem/SKILL.md) has the commands, and
+- [agent/skills/epistem/](../agent/skills/epistem/SKILL.md) has the commands,
   [agent/skills/epistemizer/](../agent/skills/epistemizer/SKILL.md) the procedure for
-  converting a repository that already has docs. Claude Code installs both as one
+  converting a repository that already has docs, and
+  [agent/skills/epistem-cleanup/](../agent/skills/epistem-cleanup/SKILL.md) the
+  procedure for cleaning up a store that has grown. Claude Code installs them as one
   [plugin](https://code.claude.com/docs/en/plugins/install), with this repository as
   the marketplace:
 

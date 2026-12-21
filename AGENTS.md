@@ -25,6 +25,8 @@ on what it covers.
 - `epistem/claude-code-hook-contract.md`: how a Claude Code hook gets its message to the model
 - `epistem/claude-code-skill-paths.md`: when Claude Code holds back a skill that sets paths
 - `epistem/cleanup-merge-over-size-limit.md`: why epistem merge takes --stems
+- `epistem/cleanup-mutual-record-stems.md`: what two records that cite each other in record stems cost, and the fix
+- `epistem/cleanup-pass-over-three-stores.md`: what a cleanup pass found in three stores, and what reading one cost
 - `epistem/cleanup-review-signals-tried.md`: why list --review names records that read alike, and a signal that was dropped
 - `epistem/cleanup-stems-no-command-rechecks.md`: why stem refresh takes a quote again and stem set changes a stem in place
 - `epistem/codex-hook-contract.md`: how a Codex CLI hook gets its message to the model
