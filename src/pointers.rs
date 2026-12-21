@@ -45,6 +45,28 @@ pub(crate) fn pointed(line: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// `line` with each pointer to the record `from` changed to name the record `to`, or
+/// `None` when the line has none. What [`pointed`] does not take for a pointer stays.
+pub(crate) fn repointed(line: &str, from: &str, to: &str) -> Option<String> {
+    let mut rewritten = String::new();
+    let mut copied = 0;
+    for found in NAME.captures_iter(line) {
+        let (Some(name), Some(id)) = (found.get(0), found.get(1)) else {
+            continue;
+        };
+        if id.as_str() == from && is_pointer(&line[..name.start()], &line[name.end()..]) {
+            rewritten.push_str(&line[copied..id.start()]);
+            rewritten.push_str(to);
+            copied = id.end();
+        }
+    }
+    if copied == 0 {
+        return None;
+    }
+    rewritten.push_str(&line[copied..]);
+    Some(rewritten)
+}
+
 /// The numbers of the lines of the Markdown `text`, counted from 1, that are code.
 fn code_lines(text: &str) -> BTreeSet<usize> {
     let mut fences = Fences::default();
@@ -189,6 +211,21 @@ mod tests {
         ] {
             assert_eq!(ids(line), Vec::<&str>::new(), "{line}");
         }
+    }
+
+    #[test]
+    fn a_pointer_is_rewritten_and_data_is_not() {
+        assert_eq!(
+            repointed("See epistem/a.md and [why](../epistem/a.md).", "a", "b-c").as_deref(),
+            Some("See epistem/b-c.md and [why](../epistem/b-c.md).")
+        );
+        // Another record, a string, and a longer path stay.
+        assert_eq!(repointed("See epistem/a-b.md.", "a", "c"), None);
+        assert_eq!(repointed(r#"read("epistem/a.md")"#, "a", "c"), None);
+        assert_eq!(
+            repointed("docs/epistem/a.md, then epistem/a.md", "a", "c").as_deref(),
+            Some("docs/epistem/a.md, then epistem/c.md")
+        );
     }
 
     #[test]

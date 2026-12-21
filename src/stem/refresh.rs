@@ -7,34 +7,19 @@ use std::io::Write;
 use jiff::civil::Date;
 
 use super::{
-    Input, Lines, asks_for_judgment, bad_lines, digest, invalid, is_committed, judge_again, load,
-    quote_lines, read_cited, repeated_quote, save, say, tidy, without_dot_prefix,
+    Input, Lines, asks_for_judgment, bad_lines, digest, invalid, is_committed, judge_again,
+    judgment_covers, load, quote_lines, read_cited, repeated_quote, save, say, tidy,
+    without_dot_prefix,
 };
 use crate::content;
 use crate::date;
 use crate::edit::Change;
 use crate::error::Error;
-use crate::git;
 use crate::provenance::{DEFAULT_EXPIRY_DAYS, Provenance};
 use crate::record::{self, Record, Stem, Value};
 use crate::spelling;
 use crate::state::{self, Cited};
 use crate::store::{Store, record_rel_path};
-
-/// Whether the judgment of `record` covers its stems as they are: the digest that
-/// `epistem assess` wrote matches them, or, in a record without one, they are the stems
-/// that `HEAD` holds. A record that no commit holds was given its confidence with its
-/// stems.
-fn judgment_covers(store: &Store, id: &str, record: &Record) -> Result<bool, Error> {
-    if let Some(judged) = &record.judged {
-        return Ok(*judged == state::evidence_digest(&record.stems));
-    }
-    let Some(text) = git::file_at(store.root(), "HEAD", &record_rel_path(id))? else {
-        return Ok(true);
-    };
-    Ok(record::parse(&text, id)
-        .is_ok_and(|head| state::evidence(&head.record.stems) == state::evidence(&record.stems)))
-}
 
 /// `text` with each Markdown link `[label](target)` replaced by its label.
 fn without_links(text: &str) -> String {

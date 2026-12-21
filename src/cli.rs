@@ -21,9 +21,12 @@ use crate::hook;
 use crate::index;
 use crate::init;
 use crate::layout::{AGENTS_FILE, STORE_DIR};
+use crate::merge::{self, Moved};
 use crate::new::{self, Draft};
 use crate::provenance::Provenance;
 use crate::record::Confidence;
+use crate::remove;
+use crate::rename;
 use crate::report::{self, Format, Report};
 use crate::review;
 use crate::revise::{self, Revision};
@@ -131,6 +134,47 @@ enum Command {
         /// The reason for the confidence
         #[arg(long, allow_hyphen_values = true)]
         reason: Option<String>,
+    },
+    /// Remove a record from the store and from AGENTS.md
+    ///
+    /// A record that another record cites in a `record` stem is not removed: take that
+    /// stem out first, or merge the record. Pointers to the record in other records and
+    /// in tracked files are listed and left for you to take out.
+    Remove {
+        /// The record id
+        id: String,
+    },
+    /// Give a record another id
+    ///
+    /// Renames the file and rewrites what names the record: its `id` field, the `record`
+    /// stems of other records, and the pointers `epistem/<id>.md` in records and in
+    /// tracked files. A pointer that `epistem check` takes for data, such as a name in a
+    /// string or in a Markdown code block, stays. Artifacts stay where they are.
+    Rename {
+        /// The record id
+        id: String,
+        /// The new id: lowercase letters and digits joined by hyphens
+        new_id: String,
+    },
+    /// Merge a record into another one that states the same finding
+    ///
+    /// The stems of the record are added to the other record, except those it already
+    /// holds. Everything that named the record names the other one, and the record is
+    /// removed. The body of the other record stays as it is, and the removed body is
+    /// printed: state the one finding with `epistem revise`, then run `epistem assess`.
+    ///
+    /// Nothing is written when the merged record would fail `epistem check`, as when it
+    /// is over its size limit. Then move only the stems that the one finding needs.
+    Merge {
+        /// The record to merge and remove
+        id: String,
+        /// The record that keeps the evidence
+        #[arg(long, value_name = "ID")]
+        into: String,
+        /// Move only these stems, by number from 1 and joined by commas, or `none`. The
+        /// other stems go with the removed record [default: every stem]
+        #[arg(long, value_name = "N,N")]
+        stems: Option<String>,
     },
     /// Lint the store. Exits with 1 when there are errors
     ///
@@ -407,6 +451,17 @@ fn execute(cli: &Cli, out: &mut dyn Write) -> Result<ExitCode, Error> {
                 reason: reason.as_deref(),
             };
             revise::revise(&store, &revision, date::today()?, out)?;
+        }
+        Command::Remove { id } => remove::remove(&store, id, out)?,
+        Command::Rename { id, new_id } => {
+            rename::rename(&store, id, new_id, date::today()?, out)?;
+        }
+        Command::Merge { id, into, stems } => {
+            let moved = match stems {
+                Some(text) => Moved::parse(text)?,
+                None => Moved::All,
+            };
+            merge::merge(&store, id, into, &moved, date::today()?, out)?;
         }
         Command::Check(args) => return check(&store, args, out),
         Command::Index => index::index(&store, out)?,
