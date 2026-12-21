@@ -1,6 +1,6 @@
 //! `epistem stem add` and `epistem stem remove`: evidence without hand-written TOML.
-//! `epistem stem refresh` is in [`refresh`], and what the three share is here: loading
-//! and saving a record, and quoting what a stem cites.
+//! `epistem stem refresh` is in [`refresh`] and `epistem stem set` in [`set`], and what
+//! they share is here: loading and saving a record, and quoting what a stem cites.
 //!
 //! epistem never runs a command that a record names. The output of a `command` stem is
 //! read from standard input, so the writer runs the command, where an agent's harness
@@ -25,8 +25,10 @@ use crate::state::{self, Cited};
 use crate::store::{RecordFile, Store, record_rel_path};
 
 mod refresh;
+mod set;
 
-pub(crate) use refresh::{Refresh, refresh};
+pub(crate) use refresh::{GIVEN, Refresh, refresh};
+pub(crate) use set::set;
 
 /// Reads everything on standard input once, when a command needs it. `None` when
 /// nothing was piped in.
@@ -347,6 +349,25 @@ fn in_writing_order(
     ordered
 }
 
+/// `first, second, and third`.
+pub(crate) fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+/// `path` as a stem holds it: `./src/a.rs`, as a shell completes it, is `src/a.rs`.
+fn without_dot_prefix(path: &str) -> &str {
+    let mut path = path;
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest.trim_start_matches('/');
+    }
+    path
+}
+
 /// Adds a stem of `provenance` to the record `id` from `name=value` arguments. For a
 /// `command` stem without `output=`, the output is read from `input`.
 ///
@@ -362,11 +383,8 @@ pub(crate) fn add(
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     let (mut fields, lines) = parse_pairs(pairs)?;
-    // `./src/a.rs`, as a shell completes it, is the path `src/a.rs`.
     if let Some(path) = fields.get_mut("path") {
-        while let Some(rest) = path.strip_prefix("./") {
-            *path = rest.trim_start_matches('/').to_owned();
-        }
+        *path = without_dot_prefix(path).to_owned();
     }
     // A record that is not there is reported before the output is waited for.
     store.read(id)?;
@@ -565,6 +583,19 @@ fn tidy(output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_read_as_prose() {
+        let items = |count: usize| -> Vec<String> {
+            ["a", "b", "c"][..count]
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        assert_eq!(listed(&items(1)), "a");
+        assert_eq!(listed(&items(2)), "a and b");
+        assert_eq!(listed(&items(3)), "a, b, and c");
+    }
 
     #[test]
     fn line_ranges_are_one_number_or_two() {

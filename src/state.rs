@@ -480,14 +480,14 @@ pub(crate) fn holds_only_a_digest(stem: &Stem) -> bool {
 /// What to do about stem `number` of the record `id` when it no longer matches what it
 /// cites, for the end of a line about it. `files` is where the cited file is read.
 ///
-/// A file that is not there cannot be quoted again, and `stem refresh` takes no other
-/// path, so the stem is replaced by one that cites the file where it is now.
+/// A file that is not there cannot be quoted again, so the stem is pointed at the file
+/// where it is now.
 fn drift_hint(files: &Path, id: &str, number: usize, stem: &Stem) -> String {
     let gone = matches!(Cited::of(stem), Some(Cited::File(path))
         if fs::symlink_metadata(files.join(path)).is_err());
     if gone && (stem.text("quote").is_some() || stem.text("sha256").is_some()) {
         format!(
-            ": if the file moved, add a stem that cites it where it is now, then remove this one with `epistem stem remove {id} {number}`"
+            ": if the file moved, cite it where it is now with `epistem stem refresh {id} {number} path=<file>`"
         )
     } else {
         refresh_hint(id, number, stem)
@@ -495,7 +495,7 @@ fn drift_hint(files: &Path, id: &str, number: usize, stem: &Stem) -> String {
 }
 
 /// How to recheck stem `number` of the record `id` with a command, for the end of a line
-/// about it. Empty for a stem that only its writer can recheck.
+/// about it. Empty for a `record` stem, which follows its premise.
 fn refresh_hint(id: &str, number: usize, stem: &Stem) -> String {
     match stem.provenance {
         Some(Provenance::Command) => format!(
@@ -517,7 +517,22 @@ fn refresh_hint(id: &str, number: usize, stem: &Stem) -> String {
             };
             format!(": quote {cited} again with `epistem stem refresh {id} {number} lines=<n>-<m>`")
         }
-        _ => String::new(),
+        // Only the writer can read these again. One that reports a past event cannot
+        // change, and takes a later date in place of a recheck.
+        Some(Provenance::Message | Provenance::Post | Provenance::Document) => {
+            let name = if stem.text("quote").is_none() && stem.text("reading").is_some() {
+                "reading"
+            } else {
+                "quote"
+            };
+            format!(
+                ": read it again and give what it says now to `epistem stem refresh {id} {number} {name}=<text>`, or give a report of a past event a later date with `epistem stem set {id} {number} expires=<date>`"
+            )
+        }
+        Some(Provenance::Measurement) => format!(
+            ": measure again and give the result to `epistem stem refresh {id} {number} value=<value>`"
+        ),
+        Some(Provenance::Record) | None => String::new(),
     }
 }
 
@@ -916,7 +931,7 @@ mod tests {
         assert_eq!(
             assessed[0].reasons,
             [
-                "stem 1 (source): `src/net.rs` does not exist: if the file moved, add a stem that cites it where it is now, then remove this one with `epistem stem remove r 1`"
+                "stem 1 (source): `src/net.rs` does not exist: if the file moved, cite it where it is now with `epistem stem refresh r 1 path=<file>`"
             ]
         );
     }
@@ -1159,7 +1174,7 @@ mod tests {
         assert_eq!(
             assessed[1].reasons,
             [
-                "stem 1 (source): `gone.rs` does not exist: if the file moved, add a stem that cites it where it is now, then remove this one with `epistem stem remove stale 1`"
+                "stem 1 (source): `gone.rs` does not exist: if the file moved, cite it where it is now with `epistem stem refresh stale 1 path=<file>`"
             ]
         );
     }

@@ -24,6 +24,7 @@ on what it covers.
 - `epistem/check-duration.md`: how long epistem check takes
 - `epistem/claude-code-hook-contract.md`: how a Claude Code hook gets its message to the model
 - `epistem/claude-code-skill-paths.md`: when Claude Code holds back a skill that sets paths
+- `epistem/cleanup-stems-no-command-rechecks.md`: why stem refresh takes a quote again and stem set changes a stem in place
 - `epistem/codex-hook-contract.md`: how a Codex CLI hook gets its message to the model
 - `epistem/dangling-pointer-rule.md`: why dangling-pointer skips quoted names, longer paths, and code blocks
 - `epistem/epistemizer-code-term-search.md`: why the epistemizer skill searches code for the terms of each record

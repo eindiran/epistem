@@ -1447,7 +1447,7 @@ fn the_review_gives_the_reason_and_leaves_what_to_do_to_show() {
         (
             "moved",
             "stem 1 (source): `src/gone.py` does not exist".to_owned(),
-            ": if the file moved, add a stem that cites it where it is now, then remove this one with `epistem stem remove moved 1`",
+            ": if the file moved, cite it where it is now with `epistem stem refresh moved 1 path=<file>`",
         ),
         (
             "quote",
