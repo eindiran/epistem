@@ -14,8 +14,8 @@ main .git/hooks:
 the .git of the worktree is a symbolic link
 git-annex version: 10.20261113
 '''
-observed = "2026-11-15"
-expires = "2026-12-15"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "command"
@@ -24,8 +24,8 @@ output = '''
 main .git/hooks: post-checkout post-merge post-receive pre-commit pre-push
 .git/worktrees/w/hooks:
 '''
-observed = "2026-11-16"
-expires = "2026-12-16"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "source"

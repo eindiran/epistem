@@ -10,7 +10,7 @@ who = "the session that converted the repository"
 where = "its final report, 2026-11-15"
 quote = "31 records, docs cut from 1800 to 1540 lines, `epistem check` at 0 errors, and the linters and 207 tests pass"
 observed = "2026-11-15"
-expires = "2026-12-15"
+expires = "2031-11-15"
 
 [[stem]]
 provenance = "message"
@@ -18,7 +18,7 @@ who = "the session that converted the repository"
 where = "the time log in its final report, 2026-11-15"
 quote = "| 21:53:52 | Start |"
 observed = "2026-11-15"
-expires = "2026-12-15"
+expires = "2031-11-15"
 
 [[stem]]
 provenance = "message"
@@ -26,7 +26,7 @@ who = "the session that converted the repository"
 where = "the time log in its final report, 2026-11-15"
 quote = "| 22:26:56 | Step 7 done: hooks and `pytest` |"
 observed = "2026-11-15"
-expires = "2026-12-15"
+expires = "2031-11-15"
 
 [[stem]]
 provenance = "message"
@@ -34,7 +34,7 @@ who = "the session that converted the repository"
 where = "its final report, 2026-11-15"
 quote = "Subagent tokens: A 388k, B 293k, C 322k."
 observed = "2026-11-15"
-expires = "2026-12-15"
+expires = "2031-11-15"
 +++
 
 One session converted a Python and Docker repository of 133 files and ten docs in 33

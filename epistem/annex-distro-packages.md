@@ -2,7 +2,8 @@
 id = "annex-distro-packages"
 topic = "which distributions package a git-annex older than the minimum"
 confidence = "high"
-assessed = "2026-11-14"
+assessed = "2026-12-21"
+judged = "cc999fca82b9ab46"
 recheck = "Run the `run` line of each `command` stem again and compare the versions with `MIN_VERSION` in `src/annex.rs`."
 
 [[stem]]
@@ -19,8 +20,8 @@ output = '''
  git-annex | 10.20251029-1ubuntu1 | stonking/universe  | source, amd64, amd64v3, arm64, armhf, ppc64el, riscv64, s390x
  git-annex | 10.20261026-1ubuntu1 | tenacious/universe | source, amd64, amd64v3, arm64, armhf, ppc64el, riscv64, s390x
 '''
-observed = "2026-11-14"
-expires = "2026-12-14"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "command"
@@ -31,13 +32,14 @@ git-annex  | 10.20230126-3         | oldstable                 | source, amd64, 
 git-annex  | 10.20250416-2~bpo12+1 | oldstable-backports       | source, amd64, arm64, armel, armhf, i386, mips64el, mipsel, ppc64el, s390x
 git-annex  | 10.20250416-2~bpo12+1 | oldstable-backports-debug | source
 git-annex  | 10.20250416-2         | stable                    | source, amd64, arm64, armel, armhf, i386, ppc64el, riscv64, s390x
-git-annex  | 10.20250416-2+deb13u1 | stable-new                | source, amd64, arm64, armel, i386, ppc64el, riscv64, s390x
+git-annex  | 10.20250416-2+deb13u1 | proposed-updates          | source, amd64, arm64, armel, armhf, i386, ppc64el, riscv64, s390x
+git-annex  | 10.20250416-2+deb13u1 | proposed-updates-debug    | source
 git-annex  | 10.20261026-1         | testing                   | source, amd64, arm64, armhf, i386, loong64, ppc64el, riscv64, s390x
 git-annex  | 10.20261026-1         | unstable                  | source, amd64, arm64, armhf, i386, loong64, ppc64el, riscv64, s390x
 git-annex  | 10.20261026-1         | unstable-debug            | source
 '''
-observed = "2026-11-14"
-expires = "2026-12-14"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "command"
@@ -55,14 +57,17 @@ Dist: tenacious
 Name: Tenacious T-Rex
 Version: 27.04
 '''
-observed = "2026-11-14"
-expires = "2026-12-14"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "record"
 id = "annex-min-version"
 +++
 
-On 2026-11-14 Ubuntu 26.04 (resolute) and 26.10 (stonking) packaged git-annex 10.20251029 and Debian stable packaged 10.20250416, all older than the minimum that epistem accepts. Debian testing and unstable and Ubuntu 27.04 (tenacious) packaged exactly the minimum, 10.20261026.
+On 2026-12-21 Ubuntu 26.04 (resolute) and 26.10 (stonking) packaged git-annex
+10.20251029 and Debian stable packaged 10.20250416, all older than the minimum that
+epistem accepts. Debian testing and unstable and Ubuntu 27.04 (tenacious) packaged
+exactly the minimum, 10.20261026. The same versions were listed on 2026-11-14.
 
 High: the archive listings of both distributions, fetched on the day recorded.

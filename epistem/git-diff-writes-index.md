@@ -17,8 +17,8 @@ git diff-index --cached HEAD: index not written, lists []
 git diff --diff-filter=A: index written, lists [src/new.rs]
 git diff-files --diff-filter=A: index not written, lists [src/new.rs]
 '''
-observed = "2026-12-07"
-expires = "2027-12-07"
+observed = "2026-12-21"
+expires = "2027-12-21"
 
 [[stem]]
 provenance = "source"

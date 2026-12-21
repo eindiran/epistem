@@ -2,7 +2,7 @@
 id = "annex-git-lfs-github"
 topic = "whether a GitHub repository can hold its own annex content through git-lfs"
 confidence = "medium"
-assessed = "2026-12-06"
+assessed = "2026-12-21"
 judged = "6064cc34a510f0bf"
 recheck = "Run the run line of each command stem and compare what it prints with output. The second clones the repository into a temporary directory."
 
@@ -12,8 +12,8 @@ run = "git show git-annex:remote.log"
 output = '''
 6fbee694-bdeb-4d3b-864b-866727575b14 autoenable=true encryption=none name=github-lfs type=git-lfs url=https://github.com/eindiran/epistem.git timestamp=1794789403s
 '''
-observed = "2026-11-15"
-expires = "2026-12-15"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "command"
@@ -22,8 +22,8 @@ output = '''
 1cbacaa433ee5fc203116ef1e784527f3dcc8bf128a2764dc9642b95fe88f897
 remote.origin.annex-git-lfs true
 '''
-observed = "2026-11-15"
-expires = "2026-12-15"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "message"
@@ -31,7 +31,7 @@ who = "the coding agent that ran the setup"
 where = "its session, reading the output of git annex copy --to github-lfs --debug <file>"
 quote = 'With the credential that git push used, the requests to /info/lfs/objects/batch answered 401 without a credential, then 422 and 200 with it for the download operation, then 401 without it and 403 with it for the upload operation. The 403 body was {"message":"Bad credentials"}. With an OAuth token that has the repo scope, git annex copy --to github-lfs stored all four artifacts.'
 observed = "2026-11-15"
-expires = "2026-12-15"
+expires = "2031-11-15"
 
 [[stem]]
 provenance = "record"
@@ -43,8 +43,8 @@ run = "gh repo view eindiran/epistem --json visibility --jq .visibility"
 output = '''
 PUBLIC
 '''
-observed = "2026-12-06"
-expires = "2027-01-05"
+observed = "2026-12-21"
+expires = "2027-01-20"
 +++
 
 With git-annex 10.20261113 on macOS, a GitHub repository holds its own annex

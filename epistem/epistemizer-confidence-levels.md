@@ -12,7 +12,7 @@ who = "the session that converted a Python and Docker repository"
 where = "process note 5 of its final report, 2026-11-15"
 quote = "The skill names `high` and `low`; a dated first-hand result in the commit that made it is neither, and 15 of 31 records are `medium`."
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "source"

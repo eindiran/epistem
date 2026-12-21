@@ -2,6 +2,8 @@
 id = "claude-code-skill-paths"
 topic = "when Claude Code holds back a skill that sets paths"
 confidence = "medium"
+assessed = "2026-12-21"
+judged = "3c84c66b897c0c12"
 recheck = "Install the plugin in agent/ and a copy of its skill in .claude/skills/, then ask a session in a repository with a store which epistem skills it has, before and after reading a record."
 
 [[stem]]
@@ -10,8 +12,8 @@ run = "claude --version"
 output = '''
 2.1.269 (Claude Code)
 '''
-observed = "2026-11-15"
-expires = "2026-12-15"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "command"
@@ -21,16 +23,25 @@ for(let Pe of pe){let De=Pe.type==="prompt"&&!!Pe.paths&&Pe.paths.length>0;if(De
 unconditional, ${we.length} conditional, managed: ${C.length}, user: ${P.length}, project: ${D.flat().length}, additional: ${F.flat().length}, legacy commands
 getPluginSkills: Processing
 '''
-observed = "2026-11-15"
-expires = "2026-12-15"
+observed = "2026-12-21"
+expires = "2027-01-20"
 
 [[stem]]
 provenance = "document"
 title = "Extend Claude with skills"
-revision = "as served on 2026-11-15"
+revision = "as served on 2026-12-21"
 locator = "Frontmatter reference, paths"
-quote = "When set, Claude loads the skill automatically only when working with files matching the patterns."
-observed = "2026-11-15"
+quote = "Glob patterns for the files that activate this skill, as a comma-separated string or a YAML list."
+observed = "2026-12-21"
+url = "https://code.claude.com/docs/en/skills"
+
+[[stem]]
+provenance = "document"
+title = "Extend Claude with skills"
+revision = "as served on 2026-12-21"
+locator = "Using skill frontmatter outside Claude Code, the first row of the table"
+quote = "| Claude Code skills at [any level](#where-skills-live), including [plugin](https://code.claude.com/docs/en/plugins/overview.md) skills | Every field in the table above |"
+observed = "2026-12-21"
 url = "https://code.claude.com/docs/en/skills"
 +++
 
@@ -41,6 +52,8 @@ getPluginSkills, that does not apply the split, so paths does not hold them back
 skills in agent/ set no paths, so that each is listed the same way when installed as
 a plugin and when copied into a skills directory.
 
-Medium: read from the code bundled in the installed binary, and not run in a session.
-The documentation says that paths limits when a skill loads, and does not say whether
-plugin skills differ.
+Medium: read from the code bundled in the installed binary, which the two command stems
+printed again on 2026-12-21, and not run in a session. The documentation says that paths
+names the files that activate a skill and that plugin skills take every frontmatter
+field. It does not say that a plugin skill with paths is listed from the start, which is
+what the code of 2.1.269 does, and no later version was read.

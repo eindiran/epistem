@@ -30,7 +30,7 @@ who = "the session that converted the repository"
 where = "process note 4 of its final report, 2026-11-15"
 quote = "All three subagents found code-side findings by grepping for words from the docs."
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "record"

@@ -2,7 +2,7 @@
 id = "git-hook-environment"
 topic = "the repository variables git gives a commit hook, and what inherits them"
 confidence = "high"
-assessed = "2026-12-07"
+assessed = "2026-12-21"
 judged = "900a39d3d5df726a"
 recheck = "Run the run line of the command stem and compare what it prints with output. Only the first line, the version of git, should differ."
 
@@ -27,8 +27,8 @@ linked worktree, with the setup commands run from the hook:
   commits on the branch of the linked worktree since: store
   files in its newest commit: r.md
 '''
-observed = "2026-12-07"
-expires = "2027-12-07"
+observed = "2026-12-21"
+expires = "2027-12-21"
 
 [[stem]]
 provenance = "source"

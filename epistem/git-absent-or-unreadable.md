@@ -27,8 +27,8 @@ a file whose object cannot be read:
   git cat-file blob: exit 128, no output
   git ls-tree: exit 0, with output
 '''
-observed = "2026-12-07"
-expires = "2027-12-07"
+observed = "2026-12-21"
+expires = "2027-12-21"
 
 [[stem]]
 provenance = "source"

@@ -10,7 +10,7 @@ who = "the agent that ran the trial conversion"
 where = "its report in the session of 2026-11-15"
 quote = "I read the repo's `.pre-commit-config.yaml`, ran `epistem hook install` anyway, then had to run `epistem hook remove`. This cost one detour."
 observed = "2026-11-15"
-expires = "2026-12-15"
+expires = "2031-11-15"
 
 [[stem]]
 provenance = "message"
@@ -18,7 +18,7 @@ who = "the agent that ran the trial conversion"
 where = "its report in the session of 2026-11-15"
 quote = "Three `epistem new` calls failed with, for example, `` `topic` is 89 characters, over the limit of 80: shorten it [budget] ``."
 observed = "2026-11-15"
-expires = "2026-12-15"
+expires = "2031-11-15"
 
 [[stem]]
 provenance = "message"
@@ -26,7 +26,7 @@ who = "the harness, in the notice that the trial agent had finished"
 where = "the session of 2026-11-15"
 quote = "<subagent_tokens>138545</subagent_tokens><tool_uses>29</tool_uses><duration_ms>213621</duration_ms>"
 observed = "2026-11-15"
-expires = "2026-12-15"
+expires = "2031-11-15"
 +++
 
 A fresh agent that followed the first draft of the epistemizer skill converted a small

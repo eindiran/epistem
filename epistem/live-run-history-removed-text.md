@@ -10,7 +10,7 @@ who = "the session that converted the repository"
 where = "process note 1 of its final report, 2026-11-15"
 quote = "Step 4 recommends `git log -S` and `rev=` stems without saying that a `rev=` quote puts such text back into a tracked file. The owner question does not mention history either."
 observed = "2026-11-15"
-expires = "2026-12-15"
+expires = "2031-11-15"
 
 [[stem]]
 provenance = "message"
@@ -18,7 +18,7 @@ who = "the session that converted the repository"
 where = "process note 1 of its final report, 2026-11-15"
 quote = "I found it by grepping the log before briefing the subagents; subagent A reports it would have quoted the host name otherwise."
 observed = "2026-11-15"
-expires = "2026-12-15"
+expires = "2031-11-15"
 
 [[stem]]
 provenance = "record"
@@ -33,8 +33,8 @@ added stem 2 (source) to epistem/scan.md
 stems with a quote: 1, stems with a digest: 1, lines with the removed host name: 0
 0 errors, 0 warnings
 '''
-observed = "2026-11-16"
-expires = "2026-12-16"
+observed = "2026-12-21"
+expires = "2027-01-20"
 +++
 
 A source stem with rev= copies text from a commit message or an old file into a tracked

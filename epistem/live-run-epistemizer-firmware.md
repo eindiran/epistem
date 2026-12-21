@@ -10,7 +10,7 @@ who = "the session that converted the repository"
 where = "its final report, 2026-11-16"
 quote = "33 in all: 17 high, 7 medium, 9 low; 29 supported, 4 hypotheses. I wrote 3 and the three forked subagents wrote 12, 8 and 10."
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "message"
@@ -18,7 +18,7 @@ who = "the session that converted the repository"
 where = "the time log in its final report, 2026-11-16"
 quote = "| 09:17:11 | Start |"
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "message"
@@ -26,7 +26,7 @@ who = "the session that converted the repository"
 where = "the time log in its final report, 2026-11-16"
 quote = "| 09:41:29 | Step 7 done |"
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "message"
@@ -34,7 +34,7 @@ who = "the session that converted the repository"
 where = "its final report, 2026-11-16"
 quote = "The forks used 332k, 334k and 345k tokens."
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "message"
@@ -42,7 +42,7 @@ who = "the session that converted the repository"
 where = "its final report, 2026-11-16"
 quote = "10 are stored (23 MB) and no site refused a download."
 observed = "2026-11-16"
-expires = "2026-12-16"
+expires = "2031-11-16"
 
 [[stem]]
 provenance = "measurement"
