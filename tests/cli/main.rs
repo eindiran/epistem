@@ -12,6 +12,7 @@
 
 mod artifacts;
 mod check;
+mod cleanup;
 mod docs;
 mod harness;
 mod records;

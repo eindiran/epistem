@@ -259,7 +259,7 @@ fn the_stem_to_refresh_has_to_be_one_that_a_command_can_recheck() {
         (&["batch-limit"], "give the number of one (1, 2)"),
         (
             &["batch-limit", "3"],
-            "stem 3 (record) cannot be refreshed by a command",
+            "stem 3 (record) follows the record it cites: recheck `other`",
         ),
         (&["batch-limit", "4"], "the record has no stem 4"),
         (&["batch-limit", "0"], "the record has no stem 0"),
@@ -267,7 +267,7 @@ fn the_stem_to_refresh_has_to_be_one_that_a_command_can_recheck() {
         (&["batch-limit", "1", "lines=x"], "is not a line number"),
         (
             &["batch-limit", "one"],
-            "is not a stem number or `lines=<n>-<m>`",
+            "is not a stem number, `lines=<n>-<m>`, `path=<file>`",
         ),
         (&["batch-limit", "1", "2"], "repeats an argument"),
         (&["other"], "no `command` or `source` stem to refresh"),
@@ -540,18 +540,10 @@ fn a_cited_file_that_moved_gets_advice_that_can_be_followed() {
     let moved = repo.epistem(&["check"]);
     assert_eq!(
         moved.stdout,
-        "epistem/r.md: error: stem 1 (source): `src/limits.py` does not exist: if the file moved, add a stem that cites it where it is now, then remove this one with `epistem stem remove r 1` [source-drift]\n\
+        "epistem/r.md: error: stem 1 (source): `src/limits.py` does not exist: if the file moved, cite it where it is now with `epistem stem refresh r 1 path=<file>` [source-drift]\n\
          1 error, 0 warnings\n"
     );
-    repo.ok(&[
-        "stem",
-        "add",
-        "r",
-        "source",
-        "path=src/config.py",
-        "lines=1",
-    ]);
-    repo.ok(&["stem", "remove", "r", "1"]);
+    repo.ok(&["stem", "refresh", "r", "1", "path=src/config.py"]);
     assert_eq!(repo.ok(&["check"]).stdout, "0 errors, 0 warnings\n");
 }
 

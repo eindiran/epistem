@@ -2,8 +2,8 @@
 id = "judged-is-binding"
 topic = "why a record's judged digest is checked whatever its assessed date says"
 confidence = "high"
-assessed = "2026-12-07"
-judged = "4c81d7485486ce32"
+assessed = "2026-12-21"
+judged = "50b612ebf4c07a92"
 recheck = "Run cargo test --lib a_judgment_that_a_stem_change and cargo test --test cli a_recheck_of_one_stem. Both fail when the digest only excuses a record."
 
 [[stem]]
@@ -48,7 +48,8 @@ quote = '''
     // The same evidence supports the same judgment, when the judgment was of these stems.
     // After another stem changed, the writer has to judge again, and a new date would
     // hide that.
-    let reassessed = confirmed && record.assessed.is_some() && judgment_covers(store, id, record)?;
+    let covers = confirmed && judgment_covers(store, id, record)?;
+    let reassessed = covers && record.assessed.is_some();
 '''
 +++
 

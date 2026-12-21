@@ -1,5 +1,6 @@
 //! The command line: argument definitions and dispatch to each command.
 
+use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -233,7 +234,7 @@ enum StemCommand {
         #[arg(value_name = "NAME=VALUE")]
         fields: Vec<String>,
     },
-    /// Recheck a command or source stem against what is true now
+    /// Recheck a stem against what is true now
     ///
     /// For a command stem, run the command in the stem's `run` field again, as it is
     /// written there, and pipe its output in. Output that is the same moves `observed`
@@ -241,19 +242,47 @@ enum StemCommand {
     /// is shown and is recorded only with `--accept`.
     ///
     /// For a source stem, `lines=<n>-<m>` quotes those lines of the file again. Without
-    /// it, the command says whether the stem still matches the file.
+    /// it, the command says whether the stem still matches the file. `path=<file>` cites
+    /// a file that moved where it is now, when the quote is there.
+    ///
+    /// A message, post, or document stem is read again by you: give `quote=<text>`, or
+    /// `reading=<text>`, as the source says it now, and a measurement stem
+    /// `value=<value>`. The same text moves the dates, and a text that differs is
+    /// recorded only with `--accept`. Evidence that cannot change, such as a report of a
+    /// past event, takes a later date instead: `epistem stem set <id> <n> expires=<date>`.
     ///
     /// Exits with 1 when the evidence differs and nothing was recorded.
     Refresh {
         /// The record id
         id: String,
-        /// The stem's number, from 1, when the record has several that can be
-        /// refreshed, and `lines=<n>-<m>` for a source stem
-        #[arg(value_name = "N|lines=RANGE")]
+        /// The stem's number, from 1, which a record with one command or source stem
+        /// does not need for that stem, then `lines=<n>-<m>` or `path=<file>` for a
+        /// source stem, or `quote=`, `reading=`, or `value=` for a stem you read again
+        #[arg(value_name = "N|NAME=VALUE")]
         selectors: Vec<String>,
         /// Record evidence that differs from what the stem holds
         #[arg(long)]
         accept: bool,
+        /// Compare and report, and write nothing: not the dates either. Exits with 1
+        /// when the evidence differs
+        #[arg(long, conflicts_with = "accept")]
+        dry_run: bool,
+    },
+    /// Set fields of a stem where it stands
+    ///
+    /// For what a recheck does not cover: a `run` that was written wrong, an `expires`
+    /// for evidence that cannot change, a `url` that moved. The stem keeps its number.
+    /// Nothing is written when the stem would then fail `epistem check`. To recheck
+    /// evidence, use `epistem stem refresh`.
+    Set {
+        /// The record id
+        id: String,
+        /// The stem's number, from 1
+        #[arg(value_name = "N")]
+        number: usize,
+        /// The fields to set
+        #[arg(value_name = "NAME=VALUE", required = true)]
+        fields: Vec<String>,
     },
     /// Remove a stem from a record
     ///
@@ -429,17 +458,23 @@ fn stem_command(
             id,
             selectors,
             accept,
+            dry_run,
         } => {
-            let (number, lines) = refresh_selectors(selectors)?;
+            let (number, lines, given) = refresh_selectors(selectors)?;
             let request = Refresh {
                 id,
                 number,
                 lines,
+                given: &given,
                 accept: *accept,
+                dry_run: *dry_run,
             };
             if !stem::refresh(store, &request, today, &mut piped_input, out)? {
                 return Ok(ExitCode::FAILURE);
             }
+        }
+        StemCommand::Set { id, number, fields } => {
+            stem::set(store, id, *number, fields, today, out)?;
         }
         StemCommand::Remove { id, number } => stem::remove(store, id, *number, today, out)?,
     }
@@ -472,25 +507,37 @@ fn piped_input() -> Result<Option<String>, Error> {
     })
 }
 
-/// The stem number and the `lines=` range among the arguments of `epistem stem refresh`.
-fn refresh_selectors(selectors: &[String]) -> Result<(Option<usize>, Option<&str>), Error> {
+/// What the arguments of `epistem stem refresh` hold besides the record id.
+type Selectors<'a> = (Option<usize>, Option<&'a str>, BTreeMap<String, String>);
+
+/// The stem number, the `lines=` range, and what is given by name among the arguments of
+/// `epistem stem refresh`.
+fn refresh_selectors(selectors: &[String]) -> Result<Selectors<'_>, Error> {
     let mut number = None;
     let mut lines = None;
+    let mut given = BTreeMap::new();
     for selector in selectors {
         let repeated = if let Some(range) = selector.strip_prefix("lines=") {
             lines.replace(range).is_some()
         } else if let Ok(parsed) = selector.parse() {
             number.replace(parsed).is_some()
+        } else if let Some((name, value)) = selector.split_once('=')
+            && stem::GIVEN.contains(&name)
+        {
+            if value.is_empty() {
+                return Err(Error::Invalid(format!("`{selector}` has no value")));
+            }
+            given.insert(name.to_owned(), value.to_owned()).is_some()
         } else {
             return Err(Error::Invalid(format!(
-                "`{selector}` is not a stem number or `lines=<n>-<m>`"
+                "`{selector}` is not a stem number, `lines=<n>-<m>`, `path=<file>`, or the evidence read again as `quote=`, `reading=`, or `value=`"
             )));
         };
         if repeated {
             return Err(Error::Invalid(format!("`{selector}` repeats an argument")));
         }
     }
-    Ok((number, lines))
+    Ok((number, lines, given))
 }
 
 /// The ways a path given on the command line can name a file that a stem cites: as it
