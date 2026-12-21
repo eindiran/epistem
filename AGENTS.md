@@ -25,6 +25,7 @@ on what it covers.
 - `epistem/claude-code-hook-contract.md`: how a Claude Code hook gets its message to the model
 - `epistem/claude-code-skill-paths.md`: when Claude Code holds back a skill that sets paths
 - `epistem/cleanup-merge-over-size-limit.md`: why epistem merge takes --stems
+- `epistem/cleanup-review-signals-tried.md`: why list --review names records that read alike, and a signal that was dropped
 - `epistem/cleanup-stems-no-command-rechecks.md`: why stem refresh takes a quote again and stem set changes a stem in place
 - `epistem/codex-hook-contract.md`: how a Codex CLI hook gets its message to the model
 - `epistem/dangling-pointer-rule.md`: why dangling-pointer skips quoted names, longer paths, and code blocks
