@@ -576,6 +576,32 @@ fn list_stale_gives_the_command_line_that_rechecks_each_stale_stem() {
 }
 
 #[test]
+fn list_stale_pipes_the_output_of_every_part_of_a_command() {
+    for (run, printed) in [
+        ("echo one; echo two", "( echo one; echo two )"),
+        ("cd src && make limits", "( cd src && make limits )"),
+        ("make limits || true", "( make limits || true )"),
+        ("make serve & wait", "( make serve & wait )"),
+        // One pipeline needs no subshell, and neither does a redirection.
+        ("make limits 2>&1 | sort", "make limits 2>&1 | sort"),
+    ] {
+        let repo = Repo::new();
+        repo.store();
+        repo.record(
+            "a",
+            &command_stem("batch: 50", "2026-11-10").replace("paylane limits", run),
+        );
+        assert_eq!(
+            repo.ok(&["list", "--stale"]).stdout,
+            format!(
+                "a stem 1 (command): expired on 2026-11-10\n\
+                 \x20 {printed} | epistem stem refresh a 1\n{STALE_CLOSING}"
+            )
+        );
+    }
+}
+
+#[test]
 fn a_dry_run_compares_a_stem_and_writes_nothing() {
     let repo = Repo::new();
     repo.store();

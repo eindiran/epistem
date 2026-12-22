@@ -160,8 +160,9 @@ do steps 1, 2, and 4 yourself.
   a read-only command and where it runs, by a person, not at all because it is a past
   event, or only at a cost)
 - Where the owner allows it to run a stem's command, it compares the output without
-  writing: `<command> | epistem stem refresh <id> <n> --dry-run`. It reports what
-  matched, what differs, and what it did not run
+  writing: `<command> | epistem stem refresh <id> <n> --dry-run`. A command of several
+  parts, such as `a; b` or `cd dir && b`, goes in parentheses, as `epistem list --stale`
+  prints it. It reports what matched, what differs, and what it did not run
 - Read each merge, removal, and correction against the two records before applying it,
   and settle the pairs that two subagents judged differently
 
