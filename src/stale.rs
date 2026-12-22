@@ -17,6 +17,20 @@ use crate::store::Store;
 /// The last line of a listing that names anything.
 const CLOSING: &str = "Read each command line, then run it yourself: epistem runs none of them. A value in angle brackets is for you to fill in. A stem that reports a past event cannot be read again: give it a later date with `epistem stem set <id> <n> expires=<date>`.";
 
+/// `run` as the left side of a pipe. In `a; b | c` only `b` is piped, and in
+/// `cd dir && b | c` the `cd` also moves `c`, so a list of commands goes in a subshell. A
+/// separator inside quotes counts too, since the subshell does no harm there.
+fn piped(run: &str) -> String {
+    let is_list = [";", "&&", "||", " & ", "\n"]
+        .iter()
+        .any(|separator| run.contains(separator));
+    if is_list {
+        format!("( {run} )")
+    } else {
+        run.to_owned()
+    }
+}
+
 /// The command line that rechecks stem `number` of the record `id`. `root` is where the
 /// file of a `source` stem is looked for.
 fn recheck_line(store: &Store, id: &str, number: usize, stem: &Stem) -> String {
@@ -24,7 +38,7 @@ fn recheck_line(store: &Store, id: &str, number: usize, stem: &Stem) -> String {
     match stem.provenance {
         Some(Provenance::Command) => {
             let run = stem.text("run").unwrap_or("<command>");
-            format!("{run} | {refresh}")
+            format!("{} | {refresh}", piped(run))
         }
         Some(Provenance::Source) if state::holds_only_a_digest(stem) => {
             format!("{refresh} --accept")
