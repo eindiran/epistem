@@ -126,7 +126,7 @@ stale.
 | Merge | `epistem merge <id> --into <other> --stems <n>,<n>` with the stems the one finding needs, which moves them and rewrites what named the record. Then state the finding with `epistem revise <other> --claim <claim> --reason <reason>` and run `epistem assess <other>` |
 | Superseded | `epistem merge <id> --into <newer> --stems none`, so that what named the old record names the newer one. Put what is still true of the old claim into the newer record with `epistem revise` |
 | Remove | `epistem remove <id>`, then take out the pointers it lists in code and docs |
-| Move | Copy the record file into the `epistem/` directory of the other store, then run `epistem --root <dir> index` and `epistem --root <dir> check` there and correct what has to differ in that store with `epistem --root <dir> revise` and `epistem --root <dir> stem set`. Then `epistem remove <id>` here. A `source` stem cites a file of this repository: take it out before the copy |
+| Move | The `epistem-to-global` skill has the steps for a record that goes to the owner's global store, and `epistem-to-repo` for one that goes from there to a project's store |
 | Condense | `epistem stem remove <id> <n>` for each stem that adds nothing, `epistem revise` for the body, then `epistem assess <id>` |
 
 - Two records with all their stems are usually over the size of one, and such a merge

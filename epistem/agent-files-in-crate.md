@@ -2,8 +2,8 @@
 id = "agent-files-in-crate"
 topic = "why the crate ships the agent rule, skills, and marketplace file"
 confidence = "high"
-assessed = "2026-12-21"
-judged = "875caf56e8e0843c"
+assessed = "2026-12-29"
+judged = "685b6ab666e97dee"
 recheck = "cargo package --list | grep -E '^(agent|\\.claude-plugin)/'"
 
 [[stem]]
@@ -15,10 +15,12 @@ agent/.claude-plugin/plugin.json
 agent/rule.md
 agent/skills/epistem/SKILL.md
 agent/skills/epistem-cleanup/SKILL.md
+agent/skills/epistem-to-global/SKILL.md
+agent/skills/epistem-to-repo/SKILL.md
 agent/skills/epistemizer/SKILL.md
 '''
-observed = "2026-12-21"
-expires = "2027-01-20"
+observed = "2026-12-29"
+expires = "2027-01-28"
 
 [[stem]]
 provenance = "source"
@@ -45,4 +47,4 @@ documentation/ is, and each release's crate then holds the rule and skills that 
 that release's commands, for readers who install from crates.io and do not clone the
 repository.
 
-High: the package list printed on the day recorded includes the six files.
+High: the package list printed on the day recorded includes the eight files.

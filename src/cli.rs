@@ -965,6 +965,14 @@ mod tests {
                 "agent/skills/epistem-cleanup/SKILL.md",
                 include_str!("../agent/skills/epistem-cleanup/SKILL.md"),
             ),
+            (
+                "agent/skills/epistem-to-global/SKILL.md",
+                include_str!("../agent/skills/epistem-to-global/SKILL.md"),
+            ),
+            (
+                "agent/skills/epistem-to-repo/SKILL.md",
+                include_str!("../agent/skills/epistem-to-repo/SKILL.md"),
+            ),
             ("src/agents_block.md", include_str!("agents_block.md")),
         ];
         let mut shown = 0;
