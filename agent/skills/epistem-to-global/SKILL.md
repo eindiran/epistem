@@ -114,9 +114,17 @@ epistem --root <global> artifact add <repo>/epistem/.artifacts/<old-id>/<file> -
   and docs with the fact it stood for, in a line or two, and delete a pointer whose line
   already says it. Leave out private text, and do not name the global record. Only a
   runbook or skill for the owner's own agents names one, as `global record <id>`
+- Search the owner's other repositories, skills, instruction files, and notes as well.
+  They name a record by its id, by a group of ids such as `<tool>-*`, or only by the
+  store: `grep -r -n -i -E 'epistem|<project> records?|records? in <project>|<id>' <directory>`.
+  A runbook, skill, or note gets the new place, and code or a doc gets the fact. Then run
+  the search again for what is left. Change only what the owner's instructions allow, and
+  give the rest in the report
 - Run `epistem remove <id>` for each record, a record before the premises it cites. It
   refuses while another record cites this one: a record that stays behind loses that
-  `record` stem and gets the evidence it needs in its place
+  `record` stem and gets the evidence it needs in its place. Records that cite each other
+  in a circle have no such order: take one `record` stem of the circle out first, with
+  `epistem stem remove <id> <n>`
 - `epistem check` names each artifact that no stem cites any more. Take it out with
   `git rm epistem/.artifacts/<id>/<file>`
 - The text of the records stays in the repository's git history. When it was private and
@@ -145,6 +153,7 @@ Only when the owner asked for it, and once each record has moved or been dropped
   - Each record that moved, with its old and new id, and each that was dropped or left,
     with the reason
   - The stems that were replaced or lost, and the evidence that was not collected again
-  - The places where a pointer became a sentence
+  - The places where a pointer became a sentence, and the skills, instruction files, and
+    notes that name a new place
   - Private text that stays in the repository's history
   - What is not committed yet, and in which repository

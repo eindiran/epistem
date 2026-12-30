@@ -109,7 +109,9 @@ epistem rename <id> <new-id>
   `global record <id>`. Change each to `<project> record <new-id>`
 - Run `epistem --root <global> remove <id>` for each record, a record before the
   premises it cites. It refuses while another record cites this one: a record that stays
-  behind loses that `record` stem and gets the evidence it needs in its place
+  behind loses that `record` stem and gets the evidence it needs in its place. Records
+  that cite each other in a circle have no such order: take one `record` stem of the
+  circle out first, with `epistem --root <global> stem remove <id> <n>`
 - `epistem --root <global> check` names each artifact that no stem cites any more. Take
   it out with `git -C <global> rm epistem/.artifacts/<id>/<file>`
 
