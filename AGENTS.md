@@ -74,6 +74,7 @@ on what it covers.
 - `epistem/runbooks-and-skills-hold-current-state.md`: what a runbook or an agent skill holds, and where its details go
 - `epistem/sha256-line-endings.md`: how the digest of a file is taken where a checkout changes its line endings
 - `epistem/stop-hook-live-runs.md`: what Claude Code did with the check as its Stop hook
+- `epistem/store-move-unreported.md`: what epistem check misses in a record copied from another store
 - `epistem/survey-store-size.md`: why the store has a size budget
 - `epistem/write-gate.md`: what a write command checks before it writes a record, and what counts as new
 

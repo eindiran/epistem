@@ -115,7 +115,8 @@ epistem stem add <id> record id=<other-id>
   low confidence or nothing that points to them. Read a record before removing or
   merging it: `epistem remove <id>`, and `epistem merge <id> --into <other>` for two
   records that state one finding. `epistem rename <id> <new-id>` changes an id. The
-  `epistem-cleanup` skill has the procedure for a whole store
+  `epistem-cleanup` skill has the procedure for a whole store. A record that belongs in
+  another store is moved with the `epistem-to-global` or the `epistem-to-repo` skill
 - When the code or the system disagrees with a record, follow what you observe and correct
   the record
 
